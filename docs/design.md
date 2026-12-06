@@ -84,11 +84,11 @@ Launcher から**借りる考え方**: 区画の読み取り（アプリの有�
 | アプリの一覧 | 3 面を読む（先頭 0xE9 とアプリ記述の検査）→ 台帳の名前・版と、目録（ControlDeck）を突き合わせて **入っている（緑）／更新あり（橙）／未導入（灰）／ランチャーの更新が必要（赤）** を出す。4 件ずつのページ（A ボタンでページ送り）。タッチで詳細へ | 実装済み |
 | 詳細 | 起動／入れる・更新する／前の版で起動／削除（2 回押し）。電池が条件に満たないときの理由を出す | 実装済み |
 | 起動 | 自動起動・選んで起動・前の版で起動（5 章）。試行を台帳へ書く → `esp_ota_set_boot_partition` → 再起動 | 実装済み |
-| Wi-Fi の設定・組み付け | メニュー › 「Wi-Fi・組み付け」。機器のアクセスポイント（`ControlDeck-XXXX`・パスワードは画面に出る）と設定ページ（コンパニオンの `portal.cpp` と同じ作り）。NVS `cdwifi`（`ssid`・`pass`）・`cdctl`（`url`・`key`・`name`・`tz`）へ保存。**既存の `cdcomp`（0.4.x）に Wi-Fi・住所・鍵があれば最初の起動で読んで取り込む**。移行の間は `cdcomp` にも写しを書く（0.4.x のコンパニオンが読めるように） | 実装済み |
+| Wi-Fi の設定・組み付け | **2026-12-06 から USB シリアルの `prov` だけ**（ControlDeck の設定 › コンパニオン機器 › USB でつないで登録が送る。16 章）。機器の上の設定ページ（アクセスポイント `ControlDeck-XXXX`）は廃止し、メニュー › 「設定（Wi-Fi・ControlDeck）」は今の Wi-Fi 名・住所・組み付けの有無を読むだけで出す。NVS `cdwifi`（`ssid`・`pass`）・`cdctl`（`url`・`key`・`name`・`tz`）へ保存。**既存の `cdcomp`（0.4.x）に Wi-Fi・住所・鍵があれば最初の起動で読んで取り込む**。移行の間は `cdcomp` にも写しを書く（0.4.x のコンパニオンが読めるように） | 実装済み |
 | 目録と入れる | `GET /companion/device/apps`（7.4）。形は `{apps:[{id,name,version,size,sha256,min_launcher,url}]}`（欠けた項目のものは捨てる・最大 8 件）。入れる先は `chooseTarget`（空き面 → 同じアプリの控えの面 → 2 面持つ別のアプリの控えの面。**起動する面は壊さない**）。書き込みは `esp_ota_begin(区画)`（Arduino の `Update` は「次の面」を選べないので使わない）。書きながら sha256・大きさ・Content-Length を照合し、合ったときだけ台帳 `sN` を更新。**失敗・不一致は先頭の 4KB を消して画像を無効にし、台帳の面も空にする**（途中の画像を起動しない）。進み具合を 2% ごとに描く。**電池は充電中か 50% 以上**。`min_launcher` が今の版より新しければ拒否 | 実装済み |
 | 待ち受け（時刻） | 6.1 の案 B（決定済み）: HH:MM・日付（曜日つき）・電池・充電中。RTC（RX8130）を読み、**SNTP（ntp.nict.jp・pool.ntp.org）で 1 日 1 回まで**合わせる（失敗したら ControlDeck の `/device/status` の `now`）。時差は `/device/status` の `utc_offset_min`（`cdctl` の `tz`）。留まって起動したときだけ（自動起動で出るときは何もしない）、Wi-Fi は合わせたらすぐ切る。12 秒で暗く・45 秒で消灯。復帰の入力は操作に使わない | 実装済み |
 | 診断 | 画面（版・heap・psram・電池・リセット理由・try/ok・各面）・USB のシリアル・**ControlDeck へ（`POST /device/diag`、`kind=launcher`）**。ControlDeck は入れ子 1 段・文字列のみを残すため、面は `"id|版"` の文字列の配列（`slots`）で送り、`ota` 欄に人が読める 1 行（各面の版・直近の入れた結果）を入れる。送るのは目録を取った同じ接続のついで・入れた後・メニューの「診断 › 送る」。**ControlDeck の `diag._KEYS` に `kind`・`slots`・`ledger` を足す必要がある**（足すまでは `ota` 欄だけが残る） | 実装済み（ControlDeck 側は別 PR） |
-| USB のシリアル | 115200・1 行 1 コマンド。`ver`（版・リセット理由・heap）・`slots`（各面）・`ledger`（try/ok/last/各面の名乗り）・`wifi`（住所・名前・時差。**パスワードと鍵は出さない**）・`diag`（診断の JSON）・`erase <0-2>`（面を空にする）・`help`。書き込み（ROM）はランチャーに関係なく常に使える | 実装済み |
+| USB のシリアル | 115200・1 行 1 コマンド。`ver`（版・リセット理由・heap）・`slots`（各面）・`ledger`（try/ok/last/各面の名乗り）・`wifi`（住所・名前・時差。**パスワードと鍵は出さない**）・`diag`（診断の JSON）・`erase <0-2>`（面を空にする）・`prov {json}`／`prov test`（設定の書き込みと接続の試験。16 章）・`help`。書き込み（ROM）はランチャーに関係なく常に使える | 実装済み |
 | 元に戻す | 詳細の「前の版で起動」・「削除」。出荷時の戻しは USB（9 章） | 実装済み |
 | ランチャー自身の更新 | factory は A/B を持たない。更新は **USB で書く**（頻度を低く保つ）。将来、自己更新をやるなら ota の空き面へ新しいランチャーを入れ、起動後に自分の factory へ書く 2 段（失敗すると factory が壊れる＝USB 必須）。**当面は USB のみ** | 設計のみ |
 
@@ -116,7 +116,7 @@ Launcher から**借りる考え方**: 区画の読み取り（アプリの有�
 1. 区画表: アプリ用に `launcher` の env を足し、`partitions/launcher_16MB.csv` を使う（アプリの単独の env は残す）。**アップロードはこの env から行わない**。
 2. `shim/launcher_shim.h`（同梱・約 70 行）を取り込み、`setup()` の最初で `launcher::begin("id", 版)`、30 秒動いたら `launcher::confirm()`。
 3. 共通の設定の置き場（NVS の共通の名前空間・**1 回だけ設定**）:
-   - `cdwifi`: `ssid`・`pass`（ランチャーが持ち主。アプリは読むだけ。ポータルで変えるのはランチャー）。
+   - `cdwifi`: `ssid`・`pass`（ランチャーが持ち主。アプリは読むだけ。変えるのはランチャー。2026-12-06 からは USB の `prov`）。
    - `cdctl`: `url`（ControlDeck の住所）・`key`（`cdk_…` 機器の鍵）・`name`。組み付け（6 桁）はランチャーかコンパニオンのどちらで行っても共有される。
    - アプリごとの設定は今の名前空間のまま（コンパニオン `cdcomp`・ChaosWatch `chaoswatch`）。
 
@@ -186,7 +186,7 @@ Launcher から**借りる考え方**: 区画の読み取り（アプリの有�
 
 実装（版 0.2.0 の時点の記録）:
 - ビルド: `pio run -e stopwatch`（M5Unified 0.3.1 / M5GFX 0.3.1 / ArduinoJson 7.4.2 を取得する。取得できない環境は README の「開発」）。**firmware.bin は 2,411,808 B（factory 2.75MB の 85%）**・RAM 59KB（18%）。第 1 版の試作は 1.26MB だったが、Wi-Fi・HTTP/TLS・ポータル・画面で 2.4MB になった。
-- ファイル: `src/main.cpp`（画面・操作・起動・シリアル）・`src/ctl.{h,cpp}`（ControlDeck の API）・`src/portal.{h,cpp}`（設定ページ）・`src/installer.h`（入れる処理）・`src/store.h`（設定と台帳）・`shim/launcher_shim.h`（アプリ側の `begin/confirm/back`）。
+- ファイル: `src/main.cpp`（画面・操作・起動・シリアル）・`src/ctl.{h,cpp}`（ControlDeck の API）・`src/installer.h`（入れる処理）・`src/store.h`（設定と台帳）・`shim/launcher_shim.h`（アプリ側の `begin/confirm/back`）。
 - 画像: `tools/make-factory-image.sh`（下の「16MB の 1 枚の作り方」）。書き込みはしていない。
 - 検査済み（実機なし）: ビルド成功・区画表のデコード（`gen_esp32part.py`）・画像の各区画の内容（ランチャーとコンパニオンのバイト一致・他の面と otadata・nvs が空）・`esptool image_info`。
 - **画面・タッチ・Wi-Fi・入れる処理は実機で動かしていない**（ControlDeck 側の `apps` の口もまだ無い。形は 7.4 のとおり）。
@@ -209,7 +209,7 @@ PYTHON=~/.platformio/penv/bin/python bash tools/make-factory-image.sh \
 5. 移行後も `cdcomp` の Wi-Fi・鍵が読めること（NVS の 20KB を 64KB へ写す手順）。
 6. ChaosWatch が 4MB の面から動くこと（アプリは表に依存しない。音・マイクは確認要）。
 7. **画面（円形 466×466・Japanese フォント）・タッチ・A/B ボタンの動き**、1.5 秒の画面で留まれること、消灯・減光からの復帰。
-8. **Wi-Fi・ポータル・組み付け**（キャプティブの動き。アクセスポイント接続中のスキャン）。
+8. ~~Wi-Fi・ポータル・組み付け~~（設定ページは 2026-12-06 に廃止。USB の `prov` に置き換え・16 章）。
 9. **入れる処理**（実際の 2.4MB の書き込みの時間・電池の減り・Wi-Fi の安定。`WiFi.setSleep(false)` の効果）。
 10. **自動起動と台帳**（30 秒の確認までの `try/ok`・panic で戻った場合のリセット理由）。
 11. CPU を 80MHz にしたときの Wi-Fi・TLS・画面の描画の速さ（不足なら 240MHz に戻す）。
@@ -354,7 +354,7 @@ coredump data coredump 0xFF0000 0x10000  ← 今のまま
 - **面が足りないとき（LRU）**: 台帳 `u<offset>`（起動・入れたときの通し番号 `seq`）で最後に使った順を持ち、**SD に元があるアプリの区画だけ**を古い順に、入る所まで最小限空ける（`src/applru.h`・host 試験 `test_applru`）。SD に元が無い（ソースの無いコンパニオンなど）アプリは動かさない。空けた名前は結果の画面に出す。区画表の作り直しは既存の `ptable`（64KB 境界・最大 16 面・md5 行）のまま、nvs・otadata・ランチャー・coredump は動かさない。台帳の既存のキー（`p<offset>`・`O_<id>`・`lastoff`・`pend`・`res`）は互換のまま、`h<offset>`・`u<offset>`・`seq` を足した。
 - 注意: 空ける区画のうち、新しい像の書き先に重なるものは書き始めで壊れる（失敗しても元の表のまま・SD から戻せる）。
 
-### 15.2 USB の方式の調べ（実装の前の調査）
+### 15.2 USB の方式の調べ（実装の前の調査）— **USB ストレージは 2026-12-06 に廃止（16 章）。調べの記録として残す**
 MSC（USB ストレージ）は TinyUSB で USB-OTG を使う。今のランチャーとアプリは `ARDUINO_USB_MODE=1`（USB-Serial-JTAG の CDC。書き込み・シリアルが使える）。同じ USB の口で、ESP32-S3 は **PHY を USB-Serial-JTAG と USB-OTG のどちらかへ切り替える**。調べたこと:
 - 手元の arduino-esp32 3.3.13（`~/.platformio/packages/framework-arduinoespressif32`）: `cores/esp32/main.cpp:113` は `!ARDUINO_USB_MODE` のときだけ起動で TinyUSB を始める。つまり `USB_MODE=1` でも、`USB.begin()` を呼べば実行中に OTG へ切り替わる（`USBMSC.h` は `CONFIG_TINYUSB_MSC_ENABLED` が条件で、pioarduino の esp32s3 の sdkconfig は `=y`）。`esp32-hal-tinyusb.c:590` の `usb_switch_to_cdc_jtag()`（OTG を止めて RTC_CNTL_USB_CONF の PHY 選択を戻し、バスをリセットして JTAG へ戻す）は **static で、`RESTART_BOOTLOADER` の再起動の前にだけ呼ばれる**（同 :700-703）。
 - 出典（Web・読むだけ）: ① esp-idf#9826 の再現（https://github.com/johnboiles/esp32-tinyusb-reset-bug）: TinyUSB を使った後は **再起動しても USB-Serial-JTAG が戻らない**。直すには TinyUSB を外して PHY を作り直す（`usb_new_phy(.controller = USB_PHY_CTRL_SERIAL_JTAG)`）。② arduino-esp32#10857（https://github.com/espressif/arduino-esp32/issues/10857）: `USB.begin()` の後は `ESP.restart()` では USB が戻らず、電源の入れ直しかリセットが要る。回避は `usb_switch_to_cdc_jtag()` を再起動の前に呼ぶこと。メンテナーは 3.3.1 以降で直ったと言うが、報告者の確認は無いまま閉じている。③ esp32.com のスレッド（https://esp32.com/viewtopic.php?p=96332 ほか）は、MSC を初期化すると口が OTG になり JTAG は見えなくなる、という説明（本文は閲覧側の制限で全部は読めず、検索結果の要約）。④ M5Stack（https://docs.m5stack.com/en/core/cores3）: CoreS3 の書き込みモードは**リセットボタンを緑の LED が点くまで長押し**。CoreS3 の資料の build_flags は `ARDUINO_USB_MODE=1`。
@@ -380,7 +380,7 @@ MSC（USB ストレージ）は TinyUSB で USB-OTG を使う。今のランチ�
 - 速さの工夫: ブロック 16KB（ChaosHead の sdput は 4KB・応答待ち・CRC はビット演算で約 180KB/s だった）・窓 2・CRC32 は 256 要素の表引き・受信リングを 24KB（`Serial.setRxBufferSize`）・put の間は CPU を 240MHz・SD へは 16KB ずつまとめて書く。
 - 既存の `help|slots|pt|ledger|wifi|sd|diag|erase` はそのまま。
 
-### 15.4 Wi-Fi 転送（`src/sdweb.cpp`・`sdweb_page.h`）
+### 15.4 Wi-Fi 転送（`src/sdweb.cpp`・`sdweb_page.h`）— **2026-12-06 に廃止（16 章）。以下は記録**
 メニューの「Wi-Fi 転送」（Wi-Fi は既存の設定を使う）。画面に住所（`http://<IP>/`）と**6 桁の暗証番号**（起動ごとの乱数）・今の転送・受け取った件数を出す。別のタスクの HTTP サーバー（ポート 80）で、**この間も USB シリアルの命令が使える（併用）**。画面と SD は同じ SPI バスなので `sdlock.h` のロックで直列にする（SD はブロックごとに取って放す）。
 - 認証: ヘッダ `X-PIN`（ブラウザのダウンロードだけ `?pin=`）。5 回違うと 60 秒受け付けない。`GET /` と `GET /api/ping` だけ暗証番号なし。
 - API: `GET /api/ls?path=` `GET /api/apps` `PUT /api/sd/<path>`（Content-Length 必須・任意の `X-CRC32`・`.tmp` → 照合 → 置き換え・受信は 16KB ずつ溜めてまとめて書く）`GET /api/sd/<path>` `DELETE /api/sd/<path>` `POST /api/mkdir?path=` `POST /api/register/<id>?name=&version=&description=`（機器が `/apps/<id>/app.bin` の sha256 を数えて `app.json` を作る・更新する。icon は残す）。curl: `curl -H "X-PIN: 123456" -T app.bin http://<IP>/api/sd/apps/demo/app.bin`。
@@ -388,23 +388,23 @@ MSC（USB ストレージ）は TinyUSB で USB-OTG を使う。今のランチ�
 - 終了（戻る）でサーバーを止め、Wi-Fi を切り、SD を読み直す。
 
 ### 15.5 PC 側の道具 `tools/sdctl.py`
-USB（`--port`・省略時は Espressif の USB が 1 つだけならそれ）と Wi-Fi（`--host`・`--pin`）の片方・両方で使う（pyserial が要る。USB を開くとき DTR/RTS を動かさない）。
-- `ls [-r] <dir>`・`put <local> <sd>`・`get`・`sha`・`rm`・`mkdir`・`apps`・`install <id>`・`boot <id>`（USB のみ）。
-- `push-app <id> <firmware.bin> --name N --version V [--description D] [--icon icon.png] [--install]`: `app.bin` を送ってから sha256 入りの `app.json` を置く（`--install` は USB で面へ入れるところまで）。
-- `sync <手元のフォルダ> <SD のフォルダ> [--delete-extra] [--verify] [--dry-run] [--last 相対パス…]`: SD 側の `<SD のフォルダ>/.sha256sum`（sha256 の台帳）と一覧のサイズで差分だけ送る。例: ChaosHead の素材（90MB・1761 ファイル）は `sdctl.py sync .runtime/sd/ChaosHead /ChaosHead`。アプリのデータの置き場は SD の中のアプリ自身のフォルダ（ランチャーは関与しない）。
-- `--via usb|wifi|both|auto`（既定 auto）: 両方つながると、**最初に 256KB の試し送りを単独（USB・Wi-Fi）と併用で行い**、併用の合計が単独の最速より 15% 以上速いときだけ併用、そうでなければ速い方を使う（SD の書き込みが上限なら併用は効かない）。併用はファイル単位の共有キューを 2 本の経路が取り合う（大きいファイルから）。
-- `bench [--size N]`: 経路ごとの put・get と併用 put の合計を MB/s で出す（`/.bench/` に置いて消す）。実測は実機で（この版では未測定。host では模擬の機器で動きだけ確かめた）。
+USB シリアルだけで使う（`--port`・省略時は Espressif の USB が 1 つだけならそれ。中継の `socket://…` も可。pyserial が要る。USB を開くとき DTR/RTS を動かさない）。Wi-Fi の経路（`--via`・`--host`・`--pin`・併用）は 2026-12-06 に外した（16 章）。
+- `ls [-r] <dir>`・`put <local> <sd>`・`get`・`sha`・`rm`・`mkdir`・`apps`・`install <id>`・`boot <id>`。
+- `push-app <id> <firmware.bin> --name N --version V [--description D] [--icon icon.png] [--install]`: `app.bin` を送ってから sha256 入りの `app.json` を置く（`--install` は面へ入れるところまで）。
+- `sync <手元のフォルダ> <SD のフォルダ> [--delete-extra] [--verify] [--dry-run] [--last 相対パス…]`: SD 側の `<SD のフォルダ>/.sha256sum`（sha256 の台帳）と一覧のサイズで差分だけ送る。例: ChaosHead の素材は `sdctl.py sync .runtime/sd/ChaosHead /ChaosHead`。アプリのデータの置き場は SD の中のアプリ自身のフォルダ（ランチャーは関与しない）。
+- `bench [--size N]`: put・get を MB/s で出す（`/.bench/` に置いて消す）。
 
 ### 15.6 host 試験・ビルド
-`test_xfer`（パスの検査・CRC32・URL・HTTP の読み取り・put の引数・暗証番号）・`test_applru`（LRU の選び方）・`test_sdcat`（更新あり・アイコン・版の比較）を追加。`pio run -e cores3 -e stopwatch` は両方通る。
+`test_xfer`（パスの検査・CRC32・put の引数。URL・HTTP・暗証番号の試験は 2026-12-06 に機能と一緒に外した）・`test_applru`（LRU の選び方）・`test_sdcat`（更新あり・アイコン・版の比較）を追加。`pio run -e cores3 -e stopwatch` は両方通る。
 
 ### 15.7 実機で確かめる手順（USB は持ち主が扱う）
 1. 書き込みは cores3_install.py の手順のまま（`-t upload` はしない）。ランチャー面 0x2C0000 に収まる（firmware.bin はビルドの出力を見る）。
 2. SD に `/apps/<id>/app.bin`・`app.json` を置く（`sdctl.py push-app`）。一覧に「SD だけ」→ 入れて起動 → 「面にある」。SD の版を変えて再度 push → 「更新あり」→ 起動で入れ替わる。
 3. 面を埋めて、SD 元ありのアプリを入れる → 一番古いものが空く（結果の画面に名前）。コンパニオンは空かない。
-4. USB シリアル: `sdctl.py bench --port …`・`sync`。Wi-Fi 転送: ブラウザで住所と暗証番号。`--host … --pin …` で bench。`--via auto` の選択を見る。
+4. USB シリアル: `sdctl.py bench --port …`・`sync`。
 
 ### 15.8 実機での確認（CoreS3・2026-12-06）
+Wi-Fi 転送・併用・USB ストレージの行は、16 章で廃止する前の記録。
 書いたのはランチャーの面（0x10000）だけ。区画表・nvs・アプリの面は変えていない（書く前に 16MB 全体を控えた）。
 | 確かめたこと | 結果 |
 |---|---|
@@ -426,4 +426,33 @@ USB（`--port`・省略時は Espressif の USB が 1 つだけならそれ）�
 - **受信の入れ物が先送りより小さかった**: `kRxBuffer` が 24KB（kBlock×(kWindow−1)＋余裕）で、窓 2（32KB）の 2 つ目がこぼれ、put が `ERR timeout`。kBlock×kWindow＋8KB にした。
 - **PC 側の get が 10 秒で打ち切っていた**: 約 0.2MB/s なので 2MB を超えると欠ける。途切れ（10 秒）で打ち切るようにした。
 - **起動中に書くと USB の口が詰まる**: CoreS3 は口を開くと再起動することがあり（`rst:0x15 USB_UART_CHIP_RESET`）、起動の終わり（約 4 秒）より前に書くと、以後の書き込みがすべて時間切れになり、機器のリセット（esptool の hard-reset）まで戻らない。`sdctl.py` は起動の出力が静まるまで（再起動の記録から 5 秒・何も出ないときも 5 秒）書かない。
-5. USB ストレージ（最後に）: 開始 → PC にドライブ → 書く → 取り外し → ランチャーに戻り（結果の画面）、USB シリアルが戻ること。戻らなければリセットの長押し。
+
+## 16. 機器の上の設定・Wi-Fi 転送・USB ストレージの廃止（2026-12-06）
+
+利用者の依頼（2026-12-06）: 「ランチャーは Wi-Fi とか USB 設定とかのファイル転送機能、設定は今回不要になると思うので、不要であれば消して」。同じ日に ControlDeck に「USB でつないで登録」（`backend/app/companion/usb.py`。ランチャーへ USB シリアルで `prov {json}`・`prov test` を送り、Wi-Fi・住所・鍵を書く）ができたため、機器の上で設定・転送する道は要らなくなった。
+
+### 16.1 消したもの
+| 消したもの | 代わり |
+|---|---|
+| キャプティブの設定ページ（`src/portal.{h,cpp}`・メニューの「Wi-Fi・組み付け」・アクセスポイント）と、6 桁の番号での組み付け（`ctl::pair`） | ControlDeck の 設定 › コンパニオン機器 › USB でつないで登録（`prov`）。メニューの「設定（Wi-Fi・ControlDeck）」は案内と、今の Wi-Fi 名・住所・組み付けの有無を**読むだけ**で出す |
+| Wi-Fi 転送（`src/sdweb.{h,cpp}`・`sdweb_page.h`・メニュー・HTTP の部品 `xfer::urlDecode` など・暗証番号） | USB シリアルの SD 転送（`sdremote.h`・`sdctl.py`） |
+| USB ストレージ（`src/usbmsc.h`・メニュー・確認の画面・`sdstore::unmount`） | 同上 |
+| `tools/sdctl.py` の Wi-Fi 経路（`--via`・`--host`・`--pin`・`--http-port`・併用の自動選択） | USB だけ |
+
+### 16.2 残したもの（理由）
+- USB シリアルの命令（`ver`・`slots`・`pt`・`ledger`・`wifi`・`sd`・`diag`・`erase`・`install`・`boot`・`prov`・`prov test`）と SD への USB シリアル転送（`sdremote.h`＋`sdctl.py`）: ControlDeck の登録と、開発の道具が使う。
+- Wi-Fi での目録の取得・アプリの入れる／更新・時刻合わせ・診断の送信: ControlDeck からアプリを落とすのに要る（Wi-Fi の設定値は `prov` で入る）。
+- SD のライブラリ（CoreS3）・`sdlock.h`（今は主のループだけが SD に触るが、ロックは安く、別のタスクを足しても壊れないように残す）。
+
+### 16.3 失うもの
+- SD への書き込みの速さ: Wi-Fi 転送は USB の約 2.2 倍（15.8: 約 0.53 MB/s 対 約 0.24 MB/s）だった。大きな素材（例: ChaosHead の 90MB）を送るときは時間がかかる（USB で約 6〜7 分）。要るようになったら、機器の上の HTTP ではなく ControlDeck から配る形で考える。
+- PC につながない設定（スマホだけで Wi-Fi を入れる）: できなくなった。設定は ControlDeck の PC へ USB でつなぐ。ControlDeck を使わない人は、シリアルの端末から `prov {"ssid":"…","pass":"…","url":"…","key":"…"}` を打てばよい。
+
+
+### 16.4 大きさの変化（`pio run` の表示・firmware.bin）
+| env | Flash（使用） | RAM（静的） | firmware.bin |
+|---|---|---|---|
+| cores3 | 2,553,163 → 2,415,431 B（−137,732） | 133,804 → 100,292 B（−33,512） | 2,599,168 → 2,455,584 B（−143,584） |
+| stopwatch | 2,431,431 → 2,387,883 B（−43,548） | 79,720 → 79,112 B（−608） | 2,474,896 → 2,427,376 B（−47,520） |
+
+StopWatch は Wi-Fi 転送・USB ストレージを持っていなかったので、減ったのは設定ページの分だけ。

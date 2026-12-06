@@ -33,13 +33,6 @@ inline bool begin() {
   return g_open;
 }
 
-// SD を切り離す（USB ストレージで PC にドライブとして見せる前後）。次の begin() で読み直す
-inline void unmount() {
-  sdlock::Guard g;
-  if (g_open) SD.end();
-  g_open = false;
-}
-
 // 使い終わり。カードは開いたままにする（抜かれたら次の begin() で読み直す）。バスも画面も触らない
 inline void end() {}
 

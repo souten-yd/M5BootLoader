@@ -1,6 +1,7 @@
 // SD への転送の純粋な部品（src/xfer.h）の試験。
 // 目的: SD の外へ出るパス（".." など）・作業用の .tmp への直書きを通さないこと、CRC32 が PC 側（zlib.crc32）と同じ値になること、
-//   HTTP の最小の読み取り（要求行・ヘッダ・クエリ・%xx）と暗証番号が決まりどおりなこと。根拠: 仕様（2026-12-06）と zlib.crc32 の既知の値。
+//   USB シリアルの put の引数が読めること。根拠: 仕様（2026-12-06）と zlib.crc32 の既知の値。
+//   （Wi-Fi 転送の HTTP・暗証番号の試験は、機能と一緒に 2026-12-06 に外した: ControlDeck の USB 登録に置き換え）
 #include "../src/xfer.h"
 #include "check.h"
 
@@ -31,26 +32,6 @@ int main() {
   CHECK(!parseHex32("", v) && !parseHex32("123456789", v) && !parseHex32("xyz", v));
   CHECK(parseU32("4294967295", v) && v == 0xFFFFFFFFu && !parseU32("4294967296", v) && !parseU32("-1", v) && !parseU32("", v));
 
-  SECTION("URL のデコード");
-  std::string o;
-  CHECK(urlDecode("/a%20b/%E3%81%82", o) && o == "/a b/\xE3\x81\x82");
-  CHECK(!urlDecode("/a%2", o) && !urlDecode("/a%zz", o) && !urlDecode("%", o));
-  CHECK(urlDecode("a+b", o, true) && o == "a b" && urlDecode("a+b", o, false) && o == "a+b");
-  CHECK(urlDecode("%2e%2e", o) && o == "..");   // デコード後に okPath で弾く（先に弾かない）
-  CHECK(!okPath("/x/" + o));
-
-  SECTION("HTTP");
-  Request r;
-  CHECK(parseRequestLine("PUT /api/sd/apps/a/app.bin?x=1&y=%20z HTTP/1.1", r) && r.method == "PUT" && r.path == "/api/sd/apps/a/app.bin" && r.query == "x=1&y=%20z");
-  CHECK(parseRequestLine("GET / HTTP/1.1", r) && r.path == "/" && r.query.empty());
-  CHECK(!parseRequestLine("GET", r) && !parseRequestLine("GET /x", r) && !parseRequestLine("GET x HTTP/1.1", r) && !parseRequestLine(" /x HTTP/1.1", r) && !parseRequestLine("GET /x FTP/1", r));
-  std::string n, val;
-  CHECK(parseHeader("X-PIN:  123456 \r", n, val) && n == "x-pin" && val == "123456");
-  CHECK(parseHeader("Content-Length: 10", n, val) && n == "content-length" && val == "10");
-  CHECK(!parseHeader("nocolon", n, val) && !parseHeader(": x", n, val));
-  CHECK(queryGet("a=1&name=%E3%81%82+b&c", "name", o) && o == "\xE3\x81\x82 b");
-  CHECK(queryGet("a=1&c", "c", o) && o.empty() && !queryGet("a=1", "z", o));
-
   SECTION("命令の引数");
   std::string pp;
   uint32_t sz, cr;
@@ -59,11 +40,5 @@ int main() {
   CHECK(!parsePut("put /a 12", pp, sz, cr) && !parsePut("put /a x 00", pp, sz, cr) && !parsePut("put /a 1 zz", pp, sz, cr) && !parsePut("put", pp, sz, cr));
   CHECK(argOf("ls /apps") == "/apps" && argOf("ls") == "" && argOf("rm   /a b") == "/a b");
 
-  SECTION("暗証番号");
-  CHECK(makePin(0) == "000000" && makePin(123456) == "123456" && makePin(1234567) == "234567" && makePin(1234567).size() == 6);
-  CHECK(pinEq("123456", "123456") && !pinEq("123456", "123457") && !pinEq("12345", "123456") && !pinEq("", ""));
-
-  SECTION("JSON のエスケープ");
-  CHECK(jsonEsc("a\"b\\c\n") == "a\\\"b\\\\c\\u000a");
   DONE();
 }
