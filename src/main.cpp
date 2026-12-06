@@ -1605,7 +1605,17 @@ void serialCommand(String line) {
     bool up = ctl::wifiConnect(cfg, 20000);
     int st = (int)WiFi.status();
     WiFi.removeEvent(ev);
-    if (!up) { ctl::wifiOff(); Serial.printf("{\"ok\":0,\"stage\":\"wifi\",\"status\":%d,\"reason\":%d}\n", st, (int)lastReason); return; }
+    if (!up) {
+      // 同じ名前の AP の数・最も強い電波・チャンネル・認証方式（パスワード違いと電波・AP の選び違いを見分ける）
+      WiFi.disconnect(false);
+      int n = WiFi.scanNetworks(false, false);
+      int same = 0, best = -127, ch = 0, auth = -1;
+      for (int i = 0; i < n; i++) if (WiFi.SSID(i) == cfg.ssid) { same++; if (WiFi.RSSI(i) > best) { best = WiFi.RSSI(i); ch = WiFi.channel(i); auth = (int)WiFi.encryptionType(i); } }
+      WiFi.scanDelete();
+      ctl::wifiOff();
+      Serial.printf("{\"ok\":0,\"stage\":\"wifi\",\"status\":%d,\"reason\":%d,\"aps\":%d,\"rssi\":%d,\"channel\":%d,\"auth\":%d}\n", st, (int)lastReason, same, same ? best : 0, ch, auth);
+      return;
+    }
     String ip = WiFi.localIP().toString();
     int rssi = WiFi.RSSI();
     String err;
