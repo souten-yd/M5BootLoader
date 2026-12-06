@@ -1577,7 +1577,7 @@ void serialCommand(String line) {
   } else if (line == "ledger") {
     Serial.printf("try=%u ok=%u lastoff=0x%X auto=%d failed=%d ptv=%u\n", ledger::getU("try"), ledger::getU("ok"), ledger::lastOff(), cfg.autoStart, failedBoot, ledger::getU("ptv"));
     for (auto &s : slots) Serial.printf("%s=%s\n", ledger::partKey(s.off).c_str(), ledger::get(ledger::partKey(s.off).c_str()).c_str());
-  } else if (line.startsWith("prov ")) {
+  } else if (line.startsWith("prov ") && line != "prov test") {
     // USB からの設定の書き込み（ControlDeck が PC につながった機器へ送る）。
     // prov {"ssid":..,"pass":..,"url":..,"key":..,"name":..} 。無い項目は今の値のまま。返事は 1 行の JSON（パスワード・鍵は返さない）。
     JsonDocument d;
@@ -1597,9 +1597,15 @@ void serialCommand(String line) {
   } else if (line == "prov test") {
     // 保存した Wi-Fi に実際につなぎ、ControlDeck の目録まで取れるかを確かめる（つながらない理由を返す）
     if (!cfg.wifiSet()) { Serial.println("{\"ok\":0,\"stage\":\"wifi\",\"error\":\"no ssid\"}"); return; }
+    // 切断の理由（wifi_err_reason_t）を拾う: 15/204 = 鍵の交換の時間切れ（パスワード違いに多い）、202 = 認証失敗、201 = 見つからない
+    static volatile int lastReason = 0;
+    lastReason = 0;
+    wifi_event_id_t ev = WiFi.onEvent([](arduino_event_id_t, arduino_event_info_t info) { lastReason = info.wifi_sta_disconnected.reason; },
+                                      ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
     bool up = ctl::wifiConnect(cfg, 20000);
     int st = (int)WiFi.status();
-    if (!up) { ctl::wifiOff(); Serial.printf("{\"ok\":0,\"stage\":\"wifi\",\"status\":%d}\n", st); return; }
+    WiFi.removeEvent(ev);
+    if (!up) { ctl::wifiOff(); Serial.printf("{\"ok\":0,\"stage\":\"wifi\",\"status\":%d,\"reason\":%d}\n", st, (int)lastReason); return; }
     String ip = WiFi.localIP().toString();
     int rssi = WiFi.RSSI();
     String err;
