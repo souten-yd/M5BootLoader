@@ -1553,6 +1553,31 @@ void runUsb() {}
 #endif
 
 // ------------------------------------------------------------ USB のシリアル（最小のコマンド）
+// wifi scan: 保存した Wi-Fi と同じ名前の AP を調べて 1 行の JSON で返す（つながらない理由の切り分け用。パスワードは扱わない）。
+// 他の AP は名前を出さず数だけ。BSSID は末尾 2 バイトだけ。例 {"ok":1,"same":2,"others":9,"aps":[{"rssi":-48,"ch":6,"auth":3,"bssid":"..:A1:B2"}]}
+// auth は wifi_auth_mode_t（3=WPA2、4=WPA/WPA2、6=WPA3、7=WPA2/WPA3）。同名の AP が複数・電波が -80dBm より弱いと reason 15 になりやすい
+void wifiScanReport() {
+  if (!cfg.wifiSet()) { Serial.println("{\"ok\":0,\"error\":\"no ssid\"}"); return; }
+  bool wasOff = WiFi.getMode() == WIFI_OFF;
+  if (wasOff) WiFi.mode(WIFI_STA);
+  int n = WiFi.scanNetworks(false, true);
+  if (n < 0) { Serial.println("{\"ok\":0,\"error\":\"scan failed\"}"); if (wasOff) ctl::wifiOff(); return; }
+  String aps;
+  int same = 0;
+  for (int i = 0; i < n; i++) {
+    if (WiFi.SSID(i) != cfg.ssid) continue;
+    const uint8_t *b = WiFi.BSSID(i);
+    char e[96];
+    snprintf(e, sizeof(e), "%s{\"rssi\":%d,\"ch\":%d,\"auth\":%d,\"bssid\":\"..:%02X:%02X\"}", same ? "," : "", (int)WiFi.RSSI(i),
+             (int)WiFi.channel(i), (int)WiFi.encryptionType(i), b ? b[4] : 0, b ? b[5] : 0);
+    aps += e;
+    same++;
+  }
+  WiFi.scanDelete();
+  if (wasOff) ctl::wifiOff();
+  Serial.printf("{\"ok\":1,\"same\":%d,\"others\":%d,\"aps\":[%s]}\n", same, n - same, aps.c_str());
+}
+
 void serialHelp() {
   Serial.println("ControlDeck launcher " LAUNCHER_VERSION);
   Serial.println("commands: ver | slots | pt | ledger | wifi | sd | diag | erase <ota_N の N> | help");
@@ -1614,6 +1639,8 @@ void serialCommand(String line) {
     ctl::wifiOff();
     if (n < 0) Serial.printf("{\"ok\":0,\"stage\":\"controldeck\",\"ip\":\"%s\",\"rssi\":%d,\"error\":\"%s\"}\n", ip.c_str(), rssi, cfg.ready() ? err.c_str() : "no key");
     else Serial.printf("{\"ok\":1,\"ip\":\"%s\",\"rssi\":%d,\"apps\":%d}\n", ip.c_str(), rssi, n);
+  } else if (line == "wifi scan") {
+    wifiScanReport();
   } else if (line == "wifi") {   // パスワードと鍵は出さない
     Serial.printf("ssid=%s url=%s key=%s name=%s tz=%d\n", cfg.ssid.c_str(), cfg.url.c_str(), cfg.key.length() ? "set" : "none", cfg.name.c_str(), cfg.tzMin);
   } else if (line == "sd") {
