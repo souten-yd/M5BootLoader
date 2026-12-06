@@ -96,14 +96,14 @@ void handleSave() {
       return;
     }
     next.key = key;
-  } else if (next.key.isEmpty()) {
-    showForm("組み付けの番号を入れてください");
-    return;
   }
+  // 組み付けの番号が無くても Wi-Fi と住所は保存する（鍵は PC に USB でつないだときに ControlDeck が書き込める）
   *cfg = next;
   store::save(*cfg);
   message = "保存しました";
-  server.send(200, "text/html; charset=utf-8", page("<h1>完了</h1><p class=o>保存して組み付けました。このページは閉じてかまいません。</p>"));
+  server.send(200, "text/html; charset=utf-8", page(next.key.isEmpty()
+      ? "<h1>Wi-Fi を保存しました</h1><p class=o>組み付けはまだです。ControlDeck の PC に USB でつなぐと自動で組み付けます（または番号を入れて保存し直す）。</p>"
+      : "<h1>完了</h1><p class=o>保存して組み付けました。このページは閉じてかまいません。</p>"));
   doneAt = millis() + 1500;   // 応答が届いてから止める
 }
 }  // namespace
