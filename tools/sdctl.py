@@ -59,14 +59,19 @@ class Usb:
 
     def __init__(self, port):
         import serial
-        self.ser = serial.Serial()
-        self.ser.port = port
-        self.ser.baudrate = 115200
-        self.ser.timeout = 0.2
-        self.ser.dtr = False   # 開いてもリセットさせない
-        self.ser.rts = False
-        self.ser.write_timeout = 3   # 機器が受け取らない間（再起動中）に write が止まり続けないように
-        self.ser.open()
+        if "://" in port:
+            # 中継（例: socket://127.0.0.1:7781）。口を開いたままの中継を使えば、開くたびの再起動が起きない。
+            # CoreS3 は口を開くと再起動することがあり、Wi-Fi 転送の画面が終わってしまうため、USB と Wi-Fi を併用するときはこちらを使う。
+            self.ser = serial.serial_for_url(port, timeout=0.2, write_timeout=3)
+        else:
+            self.ser = serial.Serial()
+            self.ser.port = port
+            self.ser.baudrate = 115200
+            self.ser.timeout = 0.2
+            self.ser.dtr = False   # 開いてもリセットさせない
+            self.ser.rts = False
+            self.ser.write_timeout = 3   # 機器が受け取らない間（再起動中）に write が止まり続けないように
+            self.ser.open()
         self.lock = threading.Lock()
         self.block, self.window = BLOCK_DEFAULT, WINDOW_DEFAULT
         # DTR/RTS を動かさなくても、CoreS3 は口を開くと再起動する（実機 2026-12-06: rst:0x15 USB_UART_CHIP_RESET）。
