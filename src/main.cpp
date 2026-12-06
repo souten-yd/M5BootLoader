@@ -1,6 +1,6 @@
 // ControlDeck ランチャー（最小の BIOS）v2。設計: docs/design.md
 // 役目: 待ち受け（時刻・日付・電池）／アプリの一覧（入っている・更新あり・未導入）／入れる・更新する／起動（自動・選んで・前の版で）／
-//       Wi-Fi・組み付け（ポータル）／診断（画面・ControlDeck・USB シリアル）／アプリの領域の管理（区画表を時計の中で書き換える）。
+//       設定の表示（Wi-Fi・住所・組み付けは ControlDeck が USB で書く: prov）／診断（画面・ControlDeck・USB シリアル）／アプリの領域の管理（区画表を時計の中で書き換える）。
 // 操作は全画面「大きいボタンを縦に並べたリスト」。フォーカスの行が 1 つ見え、スイッチ（黄・青）でもタッチでも同じ操作ができる（input_m5.h・ui.h）。
 #include <M5Unified.h>
 #include <Preferences.h>
@@ -21,13 +21,10 @@
 #include "sdfile.h"
 #include "sdremote.h"
 #include "sdstore.h"
-#include "sdweb.h"
-#include "usbmsc.h"
 #else
 #include "input_m5.h"
 #endif
 #include "installer.h"
-#include "portal.h"
 #include "ptable.h"
 #include "sdcat.h"
 #include "sdlock.h"
@@ -71,8 +68,8 @@ struct Err { uint32_t t; String m; } errRing[20];
 int errCount = 0;
 
 M5Canvas cv(&M5.Display);
-enum class Screen { Clock, Apps, Detail, Menu, Diag, Portal, Result, Confirm, ConfirmBoot, ConfirmUsb, Xfer } screen = Screen::Clock;
-enum Bid { B_NONE, B_BOOT, B_INSTALL, B_PREV, B_DEL, B_BACK, B_TO_APPS, M_OPEN, M_WIFI, M_REFRESH, M_TIME, M_AUTO, M_DIAG, M_SENDDIAG, M_SDSCAN, M_XFER, M_USB, C_USBGO, R_BOOT, C_DELDO, C_BOOTGO, B_SDBOOT, C_INFO, B_ROW0 = 100 };
+enum class Screen { Clock, Apps, Detail, Menu, Diag, Setup, Result, Confirm, ConfirmBoot } screen = Screen::Clock;
+enum Bid { B_NONE, B_BOOT, B_INSTALL, B_PREV, B_DEL, B_BACK, B_TO_APPS, M_OPEN, M_SETUP, M_REFRESH, M_TIME, M_AUTO, M_DIAG, M_SENDDIAG, M_SDSCAN, R_BOOT, C_DELDO, C_BOOTGO, B_SDBOOT, C_INFO, B_ROW0 = 100 };
 
 struct Item { String l1, l2; int id = C_INFO; uint16_t col = C_BTN, l2col = C_DIM; bool en = true; bool iconSlot = false; const uint16_t *icon = nullptr; };   // iconSlot = 左にアイコンの枠（一覧）。icon が無ければ頭文字
 struct View {
@@ -95,7 +92,6 @@ bool navReset = true;
 InputReader reader;
 
 String detailId;
-bool xferUsb = false;   // Screen::Xfer の中身: false = Wi-Fi 転送・true = USB ストレージ
 int bootTarget = -1;    // 「戻れないアプリです」の確認の対象（slots の番号）
 int pendingBoot = -1;   // 入れた直後に「この版で起動」できる区画の開始位置（-1 = なし）
 String resultTitle, resultLine;
@@ -476,7 +472,7 @@ bool syncTime(String &how) {
 }
 
 // ------------------------------------------------------------ 描く部品
-// 画面への転送は SD と同じ SPI バスを使う。Wi-Fi 転送の別タスクが SD を触っている間は待つ（sdlock.h）
+// 画面への転送は SD と同じ SPI バスを使う。SD を触る区間と直列にする（sdlock.h）
 void pushScreen() {
   sdlock::Guard g;
   cv.pushSprite(0, 0);
@@ -811,7 +807,7 @@ View buildView() {
       }
       v.items.push_back(mk("メニュー", M_OPEN));
       v.pin = mk("戻る", B_BACK);
-      if (rows.empty()) v.info[0] = cfg.ready() ? "アプリがありません。メニューで目録を更新" : "先にメニューで Wi-Fi と組み付けを設定";
+      if (rows.empty()) v.info[0] = cfg.ready() ? "アプリがありません。メニューで目録を更新" : "ControlDeck の設定 › コンパニオン機器 › USB でつないで登録";
       break;
     }
     case Screen::Detail: {
@@ -877,14 +873,12 @@ View buildView() {
     }
     case Screen::Menu:
       v.title = "メニュー";
-      v.items.push_back(mk("Wi-Fi・組み付け", M_WIFI));
+      v.items.push_back(mk("設定（Wi-Fi・ControlDeck）", M_SETUP));
       v.items.push_back(mk("目録を更新", M_REFRESH, C_BTN, cfg.ready()));
       v.items.push_back(mk("時刻を合わせる", M_TIME, C_BTN, cfg.wifiSet()));
       v.items.push_back(mk(cfg.autoStart ? "自動起動: 入" : "自動起動: 切", M_AUTO));
       if (board::kHasSd) {
         v.items.push_back(mk("SD を読み直す", M_SDSCAN));
-        v.items.push_back(mk("Wi-Fi 転送", M_XFER, C_BTN, cfg.wifiSet(), cfg.wifiSet() ? "ブラウザ・curl から SD へ" : "先に Wi-Fi を設定"));
-        v.items.push_back(mk("USB ストレージ", M_USB, C_BTN, true, "SD を PC のドライブにする"));
       }
       v.items.push_back(mk("診断・空き容量", M_DIAG));
       v.pin = mk("戻る", B_BACK);
@@ -892,7 +886,7 @@ View buildView() {
     case Screen::Diag: {
       v.title = "診断";
       uint32_t t = ledger::getU("try"), ok = ledger::getU("ok");
-      v.items.push_back(mk("診断を送る", M_SENDDIAG, C_BTN, cfg.ready(), cfg.ready() ? "ControlDeck へ" : "先に組み付け"));
+      v.items.push_back(mk("診断を送る", M_SENDDIAG, C_BTN, cfg.ready(), cfg.ready() ? "ControlDeck へ" : "先に USB で登録"));
       v.items.push_back(mk(String("ランチャー ") + LAUNCHER_VERSION, C_INFO, C_CARD, true, String(resetName(esp_reset_reason())) + "  heap " + ESP.getFreeHeap() + " psram " + ESP.getFreePsram()));
       v.items.push_back(mk(String("電池 ") + batteryPct() + "%" + (charging() ? " 充電中" : ""), C_INFO, C_CARD, true, String(M5.Power.getBatteryVoltage()) + "mV"));
       v.items.push_back(mk("起動の確認", C_INFO, C_CARD, true, String("試行 ") + t + " / 確認 " + ok + (t != ok ? "  !" : ""), t != ok ? C_WARN : C_DIM));
@@ -905,41 +899,14 @@ View buildView() {
       v.pin = mk("戻る", B_BACK);
       break;
     }
-    case Screen::ConfirmUsb:
-      v.title = "USB ストレージ";
-      v.titleCol = C_WARN;
-      v.firstSlot = 1;
-      v.body = {"SD を PC のドライブにします。", "この間 USB シリアルは切れます。", "終了: 取り外し（イジェクト）", "か 戻る。だめならリセット長押し"};
-      v.items.push_back(mk("やめる", B_BACK));
-      v.items.push_back(mk("開始する", C_USBGO, C_GO));
-      v.initFocus = 0;
-      break;
-    case Screen::Xfer:
-#if defined(BOARD_CORES3)
-      if (xferUsb) {
-        v.title = "USB ストレージ";
-        v.items.push_back(mk("PC にドライブとして接続", C_INFO, C_CARD, true, "終了: 取り外し（イジェクト）か 戻る", C_ACCENT));
-        v.items.push_back(mk("読み書き", C_INFO, C_CARD, true, String((unsigned)(usbmsc::ioBytes / 1024)) + " KB", C_FG));
-      } else {
-        const sdweb::Status &st = sdweb::status();
-        v.title = "Wi-Fi 転送";
-        v.items.push_back(mk("住所（ブラウザ）", C_INFO, C_CARD, true, String("http://") + WiFi.localIP().toString() + "/", C_ACCENT));
-        v.items.push_back(mk("暗証番号", C_INFO, C_CARD, true, sdweb::pin(), C_FG));
-        String cur = st.active ? String(st.current) + " " + (st.total ? (int)((uint64_t)st.bytes * 100 / st.total) : 0) + "%" : String("待機中");
-        v.items.push_back(mk("状態", C_INFO, C_CARD, true, cur, st.active ? C_WARN : C_DIM));
-        v.items.push_back(mk("受け取り", C_INFO, C_CARD, true, String((unsigned)st.files) + " 件  " + fmtMB(st.totalBytes) + (st.lastError[0] ? String("  ! ") + st.lastError : String("")), C_DIM));
-      }
-#endif
-      v.pin = mk("終了", B_BACK);
-      v.initFocus = -1;
-      break;
-    case Screen::Portal:
-      v.title = "Wi-Fi・組み付け";
-      v.items.push_back(mk("スマホの Wi-Fi でつなぐ先", C_INFO, C_CARD, true, portal::apName(), C_ACCENT));
-      v.items.push_back(mk("パスワード", C_INFO, C_CARD, true, portal::apPassword(), C_FG));
-      v.items.push_back(mk("設定ページ（開かなければ）", C_INFO, C_CARD, true, "http://192.168.4.1"));
-      v.items.push_back(mk("状態", C_INFO, C_CARD, true, portal::lastMessage(), C_WARN));
-      v.pin = mk("やめる", B_BACK);
+    case Screen::Setup:
+      // 設定は機器では入れない。ControlDeck が USB シリアルの prov で書く（2026-12-06 利用者: キャプティブの設定ページ・Wi-Fi 転送・USB ストレージを廃止）
+      v.title = "設定";
+      v.items.push_back(mk("ControlDeck で登録する", C_INFO, C_CARD, true, "設定 › コンパニオン機器 › USB でつないで登録", C_ACCENT));
+      v.items.push_back(mk("Wi-Fi", C_INFO, C_CARD, true, cfg.wifiSet() ? cfg.ssid : String("未設定"), cfg.wifiSet() ? C_FG : C_WARN));
+      v.items.push_back(mk("ControlDeck の住所", C_INFO, C_CARD, true, cfg.url.length() ? cfg.url : String("未設定"), cfg.url.length() ? C_FG : C_WARN));
+      v.items.push_back(mk("組み付け", C_INFO, C_CARD, true, cfg.key.length() ? String("済み（") + cfg.name + "）" : String("未"), cfg.key.length() ? C_FG : C_WARN));
+      v.pin = mk("戻る", B_BACK);
       v.initFocus = -1;
       break;
     case Screen::Result:
@@ -1064,7 +1031,7 @@ bool connectWifi() {
 }
 
 bool refreshCatalog() {
-  if (!cfg.ready()) { setNotice("先に Wi-Fi と組み付けを設定してください", true); return false; }
+  if (!cfg.ready()) { setNotice("先に ControlDeck から USB で登録してください", true); return false; }
   if (!connectWifi()) return false;
   showProgress("目録を取っています", cfg.url);
   String err;
@@ -1333,9 +1300,6 @@ void maybeMigrate() {
   }
 }
 
-void runPortal();
-void runXfer();
-void runUsb();
 void serialPoll();
 
 // マイクロ SD の /apps を読み直す（CoreS3。SD が無ければ空 = SD の行は出ない）。アプリの一覧を開くたびに呼ぶ
@@ -1359,9 +1323,7 @@ void doBack() {
     case Screen::Confirm: go(Screen::Detail); break;
     case Screen::ConfirmBoot: bootTarget = -1; go(Screen::Detail); break;
     case Screen::Result: pendingBoot = -1; go(Screen::Apps); break;
-    case Screen::ConfirmUsb: go(Screen::Menu); break;
-    case Screen::Xfer: break;     // runXfer・runUsb の中で扱う
-    case Screen::Portal: break;   // runPortal の中で扱う
+    case Screen::Setup: go(Screen::Menu); break;
   }
 }
 
@@ -1393,10 +1355,7 @@ void dispatch(int id) {
     case B_INSTALL: if (r) { String i2 = r->id; installApp(i2); if (screen == Screen::Detail) draw(); } break;
     case B_DEL: go(Screen::Confirm); break;   // 削除は確認の画面を挟む（既定のフォーカスは「やめる」）
     case C_DELDO: removeApp(detailId); break;
-    case M_WIFI: runPortal(); break;
-    case M_XFER: runXfer(); break;
-    case M_USB: go(Screen::ConfirmUsb); break;
-    case C_USBGO: runUsb(); break;
+    case M_SETUP: go(Screen::Setup); break;
     case M_REFRESH: refreshCatalog(); go(Screen::Apps); break;
     case M_TIME: {
       String how;
@@ -1458,104 +1417,10 @@ void handleInput(const ui::Input &in) {
   }
 }
 
-void runPortal() {
-  portal::begin(cfg);
-  go(Screen::Portal);
-  uint32_t lastDraw = 0;
-  bool leave = false;
-  while (!leave) {
-    M5.update();
-    portal::loop();
-    bool held;
-    ui::Input in = reader.poll(millis(), true, held);
-    if (in.a == ui::Action::Back || in.a == ui::Action::Select || in.a == ui::Action::Next || in.a == ui::Action::Prev || in.a == ui::Action::Scroll) {
-      if (in.a == ui::Action::Next) { nav.move(+1, enabledVec()); render(); }
-      else if (in.a == ui::Action::Prev) { nav.move(-1, enabledVec()); render(); }
-      else if (in.a == ui::Action::Scroll) { nav.scroll(in.rows); render(); }
-      else if (in.a == ui::Action::Back || nav.focus >= (int)view.items.size()) leave = true;
-    } else if (in.a == ui::Action::Tap) {
-      int h = ui::hitTest(B, curCells, in.x, in.y);
-      if (h >= 0 && curCells[h].pinned) leave = true;
-    }
-    if (portal::finished()) { setNotice("保存しました"); break; }
-    if (millis() - lastDraw > 800) { lastDraw = millis(); draw(); }
-    delay(5);
-  }
-  portal::end();
-  store::load(cfg);
-  go(Screen::Menu);
-}
-
-// 転送の画面の共通の入力処理。戻る（帯の戻る・固定の行）なら true
-bool xferInput() {
-  bool held;
-  ui::Input in = reader.poll(millis(), true, held);
-  if (in.a == ui::Action::Back) return true;
-  if (in.a == ui::Action::Select && nav.focus >= (int)view.items.size()) return true;
-  if (in.a == ui::Action::Tap) {
-    int h = ui::hitTest(B, curCells, in.x, in.y);
-    if (h >= 0 && curCells[h].pinned) return true;
-  }
-  return false;
-}
-
-#if defined(BOARD_CORES3)
-// Wi-Fi 転送: HTTP サーバー（別タスク）を立てて、画面に住所と暗証番号を出す。この間も USB シリアルの命令は使える（併用）。
-void runXfer() {
-  if (!connectWifi()) return;
-  if (!sdstore::begin()) { ctl::wifiOff(); setNotice("SD を読めません", true); return; }
-  setCpuFrequencyMhz(240);
-  if (!sdweb::begin()) { setCpuFrequencyMhz(80); ctl::wifiOff(); setNotice("サーバーを起動できません", true); return; }
-  xferUsb = false;
-  go(Screen::Xfer);
-  uint32_t lastDraw = 0, lastRev = sdweb::status().appsRev;
-  bool leave = false;
-  while (!leave) {
-    M5.update();
-    serialPoll();
-    leave = xferInput();
-    if (millis() - lastDraw > 500) { lastDraw = millis(); draw(); }
-    delay(5);
-  }
-  uint32_t files = sdweb::status().files;
-  bool appsChanged = sdweb::status().appsRev != lastRev;
-  sdweb::end();
-  ctl::wifiOff();
-  setCpuFrequencyMhz(80);
-  rescanSd();
-  scanSlots();
-  setNotice(String(files) + " 件受け取りました" + (appsChanged ? "。SD のアプリを読み直しました" : ""));
-  go(Screen::Menu);
-}
-
-// USB ストレージ: SD を PC のドライブにする。終わったら PHY を戻して再起動する（戻らない）
-void runUsb() {
-  showProgress("USB ストレージ", "準備しています");
-  if (!usbmsc::begin()) { setNotice("SD を読めません", true); go(Screen::Menu); return; }
-  xferUsb = true;
-  go(Screen::Xfer);
-  uint32_t lastDraw = 0;
-  bool leave = false;
-  while (!leave) {
-    M5.update();
-    leave = xferInput();
-    if (usbmsc::ejected && millis() - usbmsc::lastIo > 1500) leave = true;   // PC が取り外した
-    if (millis() - lastDraw > 1000) { lastDraw = millis(); draw(); }
-    delay(5);
-  }
-  showProgress("USB ストレージ", "終了しています");
-  ledger::put("res", "1|USB ストレージを終了|SD を読み直します。|-1");   // 再起動後に結果を出し、自動起動はしない
-  usbmsc::finishAndRestart();
-}
-#else
-void runXfer() {}
-void runUsb() {}
-#endif
-
 // ------------------------------------------------------------ USB のシリアル（最小のコマンド）
 void serialHelp() {
   Serial.println("ControlDeck launcher " LAUNCHER_VERSION);
-  Serial.println("commands: ver | slots | pt | ledger | wifi | sd | diag | erase <ota_N の N> | help");
+  Serial.println("commands: ver | slots | pt | ledger | wifi | sd | diag | erase <ota_N の N> | prov {json} | prov test | help");
 #if defined(BOARD_CORES3)
   Serial.println("sd files: caps | ls [-r] <dir> | put <path> <size> <crc32> | get <path> | sha <path> | rm <path> | mkdir <path> | install <id> | boot <id>");
 #endif

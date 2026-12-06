@@ -13,7 +13,8 @@ M5Stack 用の小さなランチャー（最小の BIOS）。フラッシュの 
 
 - 一覧からアプリを選んで起動。直前に使ったアプリの自動起動（1.5 秒の画面で止められる）
 - Wi-Fi 経由でアプリの目録を取り、入れる・更新する・削除する（sha256 を確かめる）。目録の取得先は「ControlDeck 互換の目録 API」（`/api/v1/companion/device/apps` など）
-- CoreS3: マイクロ SD の `/apps/<id>/app.bin`（と `app.json`）から入れて起動。SD が正本で、面が足りなければ古いものから空ける（LRU）。SD へは USB ストレージ・Wi-Fi 転送・USB シリアル（`tools/sdctl.py`）で書ける（design.md 15 章）
+- CoreS3: マイクロ SD の `/apps/<id>/app.bin`（と `app.json`）から入れて起動。SD が正本で、面が足りなければ古いものから空ける（LRU）。SD へは USB シリアル（`tools/sdctl.py`）で書く（design.md 15 章）
+- Wi-Fi・ControlDeck の住所・鍵は USB シリアルの `prov` で書く（ControlDeck の 設定 › コンパニオン機器 › USB でつないで登録が送る）。機器の上の設定ページ・Wi-Fi 転送・USB ストレージは 2026-12-06 に廃止（design.md 16 章）
 - アプリの区画を中身の大きさに合わせて持つ（区画表をランチャーが書き換える）
 - アプリ側は `shim/launcher_shim.h` を入れ、`setup()` の最初で `launcher::begin("<id>", VERSION)` を呼ぶだけ。リセットでランチャーへ戻れる
 

@@ -1,4 +1,4 @@
-// SD のファイル操作（CoreS3）。USB シリアルの命令（sdremote.h）と Wi-Fi の HTTP（sdweb.cpp）が同じ部品を通る。
+// SD のファイル操作（CoreS3）。USB シリアルの命令（sdremote.h）が使う。
 // 書き込みは「<path>.tmp へ書く → 大きさと CRC32 を確かめる → 元のファイルを消して rename」。途中で切れても元のファイルは残る。
 // SD に触る区間は sdlock::Guard で直列にする（画面と同じバス）。ブロックごとに取って放すので、2 つの経路が交互に書ける。
 #pragma once

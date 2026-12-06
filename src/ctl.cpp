@@ -52,36 +52,6 @@ void wifiOff() {
   WiFi.mode(WIFI_OFF);
 }
 
-bool pair(const Cfg &c, const String &code, String &keyOut, String &error) {
-  HTTPClient http;
-  if (!beginHttp(http, api(c, "/pair"))) {
-    error = "ControlDeck の住所が正しくありません";
-    return false;
-  }
-  http.setTimeout(15000);
-  http.addHeader("Content-Type", "application/json");
-  JsonDocument req;
-  req["code"] = code;
-  req["name"] = c.name;
-  req["firmware"] = String("launcher-") + LAUNCHER_VERSION;
-  String body;
-  serializeJson(req, body);
-  int status = http.POST(body);
-  String resp = status > 0 ? http.getString() : String();
-  http.end();
-  if (status != 201) {
-    error = detailOf(resp, status);
-    return false;
-  }
-  JsonDocument doc;
-  if (deserializeJson(doc, resp) || !doc["key"].is<const char *>()) {
-    error = "応答を読めません";
-    return false;
-  }
-  keyOut = String((const char *)doc["key"]);
-  return true;
-}
-
 int fetchApps(const Cfg &c, std::vector<App> &out, String &error) {
   out.clear();
   HTTPClient http;

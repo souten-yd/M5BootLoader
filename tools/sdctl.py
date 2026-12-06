@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
-"""M5BootLoader（CoreS3）の SD カードを PC から操作する道具。経路は USB シリアル（命令）と Wi-Fi（HTTP）の 2 つで、片方でも両方でも使える。
-設計: docs/design.md 15 章。機器側の命令は src/sdremote.h、HTTP の API は src/sdweb.h。
+"""M5BootLoader（CoreS3）の SD カードを PC から USB シリアルで操作する道具。
+設計: docs/design.md 15 章。機器側の命令は src/sdremote.h。
+（Wi-Fi 転送の経路は 2026-12-06 に廃止: 機器の Wi-Fi 転送・USB ストレージ・設定ページを消し、設定は ControlDeck の USB 登録に置き換えた）
 
 接続:
-  USB:   --port /dev/ttyACM0       （省略時、Espressif の USB が 1 つだけ見つかればそれ。--port none で使わない）
-  Wi-Fi: --host 192.168.x.x --pin 123456   （機器のメニュー「Wi-Fi 転送」の画面に出る住所と暗証番号。環境変数 SDCTL_HOST / SDCTL_PIN でも可）
-  --via usb|wifi|both|auto   転送路（既定 auto: 両方使えるなら最初に短い試し送りで速さを測り、速い方・併用の合計が速ければ併用）
+  --port /dev/ttyACM0       （省略時、Espressif の USB が 1 つだけ見つかればそれ。中継の socket://… も可）
 
 命令:
   ls [-r] <dir>                          SD の一覧
@@ -16,14 +15,14 @@
   push-app <id> <firmware.bin> --name N --version V [--description D] [--icon icon.png] [--install]
                                          /apps/<id>/app.bin と app.json（sha256 入り）を置く。--install は USB で「SD から面へ入れる」まで行う
   install <id> / boot <id>               機器に SD から面へ入れさせる・起動させる（USB のみ）
-  apps                                   SD のアプリの一覧（Wi-Fi か USB）
+  apps                                   SD のアプリの一覧
   sync <手元のフォルダ> <SD のフォルダ> [--delete-extra] [--verify] [--dry-run]
-                                         sha256 の台帳（<SD のフォルダ>/.sha256sum）で差分だけ送る。両経路ならファイル単位で振り分けて並行に送る
-  bench [--size N]                       経路ごと・併用の実測（MB/s）。/.bench/ に一時のファイルを置いて消す
+                                         sha256 の台帳（<SD のフォルダ>/.sha256sum）で差分だけ送る
+  bench [--size N]                       送る・受け取るの実測（MB/s）。/.bench/ に一時のファイルを置いて消す
 
 USB を開くとき DTR/RTS を動かさない（USB-Serial-JTAG はこれでリセットされることがある）。
 """
-import argparse, base64, glob, hashlib, http.client, json, os, queue, struct, sys, threading, time, urllib.parse, zlib
+import argparse, base64, hashlib, json, os, struct, sys, threading, time, zlib
 
 BLOCK_DEFAULT, WINDOW_DEFAULT = 16384, 2
 LEDGER = ".sha256sum"
@@ -61,7 +60,6 @@ class Usb:
         import serial
         if "://" in port:
             # 中継（例: socket://127.0.0.1:7781）。口を開いたままの中継を使えば、開くたびの再起動が起きない。
-            # CoreS3 は口を開くと再起動することがあり、Wi-Fi 転送の画面が終わってしまうため、USB と Wi-Fi を併用するときはこちらを使う。
             self.ser = serial.serial_for_url(port, timeout=0.2, write_timeout=3)
         else:
             self.ser = serial.Serial()
@@ -232,84 +230,6 @@ class Usb:
             self.command("boot " + id_, timeout=5)
 
 
-# ---------------------------------------------------------------- Wi-Fi（HTTP）
-class Wifi:
-    name = "wifi"
-
-    def __init__(self, host, pin, port=80):
-        self.host, self.port, self.pin = host, port, pin
-        self.req("GET", "/api/ping")   # つながるか
-
-    def conn(self):
-        return http.client.HTTPConnection(self.host, self.port, timeout=30)
-
-    def req(self, method, path, body=None, headers=None, expect_json=True):
-        h = {"X-PIN": self.pin}
-        h.update(headers or {})
-        c = self.conn()
-        try:
-            c.request(method, path, body=body, headers=h)
-            r = c.getresponse()
-            data = r.read()
-        finally:
-            c.close()
-        if r.status >= 300:
-            raise DevError("%s %s: %d %s" % (method, path, r.status, data.decode("utf-8", "replace")))
-        return json.loads(data) if expect_json and data[:1] in (b"{", b"[") else data
-
-    @staticmethod
-    def enc(p):
-        return urllib.parse.quote(p, safe="/")
-
-    def ls(self, d, recursive=True):
-        out = {}
-        r = self.req("GET", "/api/ls?path=" + urllib.parse.quote(d, safe=""))
-        for it in r["items"]:
-            full = (d.rstrip("/") + "/" + it["n"])
-            if it["d"]:
-                if recursive: out.update(self.ls(full, True))
-            else:
-                out[full] = it["s"]
-        return out
-
-    def sha(self, path):
-        return hashlib.sha256(self.get_bytes(path)).hexdigest()   # HTTP には sha の API が無いので取り寄せて計算する
-
-    def rm(self, path):
-        self.req("DELETE", "/api/sd" + self.enc(path))
-
-    def mkdir(self, path):
-        self.req("POST", "/api/mkdir?path=" + urllib.parse.quote(path, safe=""))
-
-    def put_bytes(self, path, data, progress=None):
-        c = self.conn()
-        try:
-            c.putrequest("PUT", "/api/sd" + self.enc(path))
-            c.putheader("X-PIN", self.pin)
-            c.putheader("X-CRC32", "%08x" % crc32(data))
-            c.putheader("Content-Length", str(len(data)))
-            c.endheaders()
-            for o in range(0, len(data), 65536):
-                c.send(data[o:o + 65536])
-                if progress: progress(min(65536, len(data) - o))
-            r = c.getresponse()
-            body = r.read()
-        finally:
-            c.close()
-        if r.status >= 300:
-            raise DevError("put: %d %s" % (r.status, body.decode("utf-8", "replace")))
-
-    def put_file(self, path, local, progress=None):
-        with open(local, "rb") as f:
-            self.put_bytes(path, f.read(), progress)
-
-    def get_bytes(self, path):
-        return self.req("GET", "/api/sd" + self.enc(path), expect_json=False)
-
-    def apps(self):
-        return self.req("GET", "/api/apps")["apps"]
-
-
 # ---------------------------------------------------------------- 接続
 def find_port():
     try:
@@ -321,70 +241,27 @@ def find_port():
 
 
 def connect(a):
-    ts = []
-    port = a.port if a.port is not None else (find_port() if a.via in ("usb", "both", "auto") else None)
-    if port and port != "none" and a.via in ("usb", "both", "auto"):
-        try:
-            ts.append(Usb(port))
-        except Exception as e:
-            if a.via == "usb": raise SystemExit("USB を開けません: %s" % e)
-            print("USB は使いません（%s）" % e, file=sys.stderr)
-    host = a.host or os.environ.get("SDCTL_HOST")
-    pin = a.pin or os.environ.get("SDCTL_PIN")
-    if host and pin and a.via in ("wifi", "both", "auto"):
-        try:
-            ts.append(Wifi(host, pin, a.http_port))
-        except Exception as e:
-            if a.via == "wifi": raise SystemExit("Wi-Fi につながりません: %s" % e)
-            print("Wi-Fi は使いません（%s）" % e, file=sys.stderr)
-    if not ts:
-        raise SystemExit("使える経路がありません。--port（USB）か --host と --pin（Wi-Fi）を指定してください")
-    if a.via == "both" and len(ts) < 2:
-        raise SystemExit("--via both には USB と Wi-Fi の両方が要ります")
-    return ts
+    port = a.port or find_port()
+    if not port:
+        raise SystemExit("USB の機器が見つかりません。--port を指定してください")
+    try:
+        return Usb(port)
+    except DevError:
+        raise
+    except Exception as e:
+        raise SystemExit("USB を開けません: %s" % e)
 
 
-# ---------------------------------------------------------------- 速さの測定・経路の選び方
-def measure(transports, size, tag="bench"):
-    """各経路で size バイトずつ並行に送って、経路ごとの MB/s と合計の MB/s を返す。/.bench/ に置いて消す"""
+def put_speed(t, size, tag):
+    """size バイトを送って MB/s を返す。/.bench/ に置いて消す"""
     data = os.urandom(size)
-    res, lock = {}, threading.Lock()
-    t0 = time.time()
-
-    def work(t):
-        s = time.time()
-        p = "/.bench/%s_%s.bin" % (tag, t.name)
-        t.put_bytes(p, data)
-        with lock:
-            res[t.name] = size / (time.time() - s) / 1e6
-    ths = [threading.Thread(target=work, args=(t,)) for t in transports]
-    [x.start() for x in ths]
-    [x.join() for x in ths]
-    total = size * len(transports) / (time.time() - t0) / 1e6
-    for t in transports:
-        try: t.rm("/.bench/%s_%s.bin" % (tag, t.name))
-        except DevError: pass
-    return res, total
-
-
-def choose(ts, via, probe=262144, quiet=False):
-    """使う経路の一覧を返す。auto は短い試し送りで、単独（USB・Wi-Fi）と併用の合計を比べて一番速いもの"""
-    if via == "usb": return [t for t in ts if t.name == "usb"]
-    if via == "wifi": return [t for t in ts if t.name == "wifi"]
-    if via == "both" or len(ts) == 1: return ts
-    single = {}
-    for t in ts:
-        r, _ = measure([t], probe, "p1")
-        single[t.name] = r[t.name]
-    _, both = measure(ts, probe, "p2")
-    best_single = max(single, key=single.get)
-    if not quiet:
-        print("試し送り: " + "  ".join("%s %.2f MB/s" % (k, v) for k, v in single.items()) + "  併用 合計 %.2f MB/s" % both, file=sys.stderr)
-    if both > single[best_single] * 1.15:   # 15% 以上伸びるときだけ併用（SD の書き込みが上限なら併用は効かない）
-        if not quiet: print("併用します", file=sys.stderr)
-        return ts
-    if not quiet: print("%s を使います" % best_single, file=sys.stderr)
-    return [t for t in ts if t.name == best_single]
+    s = time.time()
+    p = "/.bench/%s.bin" % tag
+    t.put_bytes(p, data)
+    v = size / (time.time() - s) / 1e6
+    try: t.rm(p)
+    except DevError: pass
+    return v
 
 
 # ---------------------------------------------------------------- 同期
@@ -409,12 +286,12 @@ def read_ledger(t, sd_dir):
     return out
 
 
-def sync(a, ts):
+def sync(a, t):
     src = a.args[0]
     sd = "/" + a.args[1].strip("/")
     if not os.path.isdir(src): raise SystemExit("手元のフォルダがありません: " + src)
     lt = local_tree(src)
-    lead = ts[0]
+    lead = t
     dev = {}
     try:
         dev = {k[len(sd) + 1:]: v for k, v in lead.ls(sd, True).items() if k.startswith(sd + "/")}
@@ -428,7 +305,7 @@ def sync(a, ts):
         if rel in dev and dev[rel] == size:
             h = ledger.get(rel)
             if h is None and a.verify:
-                h = lead.sha(sd + "/" + rel) if lead.name == "usb" else None
+                h = lead.sha(sd + "/" + rel)
             if h is not None:
                 if h == sha256_file(p):
                     same += 1
@@ -444,42 +321,27 @@ def sync(a, ts):
         for rel, _, s in todo: print("送る", rel, s)
         for r in extra: print("消す" if a.delete_extra else "余り", r)
         return
-    use = choose(ts, a.via) if todo else ts[:1]
-    print("経路: " + ", ".join(t.name for t in use), file=sys.stderr)
-    # 大きいファイルから（最後に小さいファイルで 2 本の終わりがそろう）。manifest 的な物は最後（--last）
+    # 大きいファイルから。manifest 的な物は最後（--last）
     last = set(a.last or [])
     order = sorted([x for x in todo if x[0] not in last], key=lambda x: -x[2]) + [x for x in todo if x[0] in last]
-    q = queue.Queue()
-    for x in order: q.put(x)
-    done_bytes, done_files, errors = [0], [0], []
-    lock = threading.Lock()
+    done_bytes, done_files, errors = 0, 0, []
     t0 = time.time()
     newled = dict(ledger)
-
-    def worker(t):
-        while True:
-            try: rel, p, size = q.get_nowait()
-            except queue.Empty: return
-            for attempt in (1, 2, 3):
-                try:
-                    t.put_file(sd + "/" + rel, p)
-                    break
-                except Exception as e:
-                    if attempt == 3:
-                        with lock: errors.append("%s: %s" % (rel, e))
-                        break
-                    time.sleep(0.5)
-            else:
-                continue
-            with lock:
-                done_bytes[0] += size; done_files[0] += 1
-                newled[rel] = sha256_file(p)
-    ths = [threading.Thread(target=worker, args=(t,)) for t in use]
-    [x.start() for x in ths]
-    while any(x.is_alive() for x in ths):
-        time.sleep(1)
+    for rel, p, size in order:
+        ok = False
+        for attempt in (1, 2, 3):
+            try:
+                t.put_file(sd + "/" + rel, p)
+                ok = True
+                break
+            except Exception as e:
+                if attempt == 3: errors.append("%s: %s" % (rel, e))
+                else: time.sleep(0.5)
+        if not ok: continue
+        done_bytes += size; done_files += 1
+        newled[rel] = sha256_file(p)
         el = time.time() - t0
-        print("\r%d/%d 件  %.1f/%.1f MB  %.2f MB/s   " % (done_files[0], len(todo), done_bytes[0] / 1e6, total / 1e6, done_bytes[0] / 1e6 / max(el, .1)), end="", file=sys.stderr)
+        print("\r%d/%d 件  %.1f/%.1f MB  %.2f MB/s   " % (done_files, len(todo), done_bytes / 1e6, total / 1e6, done_bytes / 1e6 / max(el, .1)), end="", file=sys.stderr)
     print(file=sys.stderr)
     if a.delete_extra:
         for r in extra:
@@ -488,7 +350,7 @@ def sync(a, ts):
     body = "".join("%s  %s\n" % (h, r) for r, h in sorted(newled.items()) if r in lt).encode()
     lead.put_bytes(sd + "/" + LEDGER, body)
     el = time.time() - t0
-    print("送りました %d 件 %.1f MB を %.1f 秒（%.2f MB/s）。失敗 %d" % (done_files[0], done_bytes[0] / 1e6, el, done_bytes[0] / 1e6 / max(el, .1), len(errors)), file=sys.stderr)
+    print("送りました %d 件 %.1f MB を %.1f 秒（%.2f MB/s）。失敗 %d" % (done_files, done_bytes / 1e6, el, done_bytes / 1e6 / max(el, .1), len(errors)), file=sys.stderr)
     for e in errors: print("失敗:", e, file=sys.stderr)
     if errors: sys.exit(1)
 
@@ -503,38 +365,29 @@ def icon_b64(path):
     return base64.b64encode(bytes(raw)).decode()
 
 
-def push_app(a, ts):
+def push_app(a, t):
     id_, binp = a.args[0], a.args[1]
     size = os.path.getsize(binp)
     if size < 65536: raise SystemExit("app.bin が小さすぎます（64KB 未満）")
     meta = {"name": a.name or id_, "version": a.version or "1", "sha256": sha256_file(binp)}
     if a.description: meta["description"] = a.description
     if a.icon: meta["icon"] = icon_b64(a.icon)
-    t = choose(ts, a.via, quiet=True)[0] if a.via != "auto" else ts[-1]
     t.put_file("/apps/%s/app.bin" % id_, binp)
     t.put_bytes("/apps/%s/app.json" % id_, json.dumps(meta, ensure_ascii=False).encode())
     print("登録しました /apps/%s（%d バイト sha256 %s…）" % (id_, size, meta["sha256"][:12]))
     if a.install:
-        u = next((x for x in ts if x.name == "usb"), None)
-        if not u: raise SystemExit("--install は USB が要ります")
-        print(u.install(id_))
+        print(t.install(id_))
 
 
-def bench(a, ts):
+def bench(a, t):
     size = a.size
-    rows = []
-    for t in ts:
-        r, _ = measure([t], size, "b1")
-        rows.append((t.name + " put", r[t.name]))
-        data = os.urandom(size)
-        t.put_bytes("/.bench/g.bin", data)
-        s = time.time(); t.get_bytes("/.bench/g.bin"); rows.append((t.name + " get", size / (time.time() - s) / 1e6))
-        t.rm("/.bench/g.bin")
-    if len(ts) > 1:
-        r, total = measure(ts, size, "b2")
-        rows.append(("併用 put 合計（%s）" % " + ".join("%s %.2f" % (k, v) for k, v in r.items()), total))
-    for k, v in rows: print("%-44s %6.2f MB/s" % (k, v))
-    try: ts[0].rm("/.bench")
+    rows = [("put", put_speed(t, size, "b1"))]
+    data = os.urandom(size)
+    t.put_bytes("/.bench/g.bin", data)
+    s = time.time(); t.get_bytes("/.bench/g.bin"); rows.append(("get", size / (time.time() - s) / 1e6))
+    t.rm("/.bench/g.bin")
+    for k, v in rows: print("usb %-4s %6.2f MB/s" % (k, v))
+    try: t.rm("/.bench")
     except DevError: pass
 
 
@@ -542,8 +395,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("cmd")
     ap.add_argument("args", nargs="*")
-    ap.add_argument("--port"); ap.add_argument("--host"); ap.add_argument("--pin"); ap.add_argument("--http-port", type=int, default=80)
-    ap.add_argument("--via", default="auto", choices=["usb", "wifi", "both", "auto"])
+    ap.add_argument("--port")
     ap.add_argument("--name"); ap.add_argument("--version"); ap.add_argument("--description"); ap.add_argument("--icon")
     ap.add_argument("--install", action="store_true")
     ap.add_argument("--delete-extra", action="store_true"); ap.add_argument("--verify", action="store_true"); ap.add_argument("--dry-run", action="store_true")
@@ -551,34 +403,27 @@ def main():
     ap.add_argument("--size", type=int, default=1 << 20)
     ap.add_argument("-r", action="store_true")
     a = ap.parse_intermixed_args()
-    ts = connect(a)
-    first = ts[0]
-    usb = next((t for t in ts if t.name == "usb"), None)
+    first = usb = connect(a)
     c = a.cmd
     if c == "ls":
         d = a.args[0] if a.args else "/"
         for k, v in sorted(first.ls(d, a.r).items()): print(v, k)
     elif c == "put":
-        t = choose(ts, a.via, quiet=True)[0] if a.via != "auto" else ts[-1]
-        t.put_file(a.args[1], a.args[0]); print("OK")
+        usb.put_file(a.args[1], a.args[0]); print("OK")
     elif c == "get":
         open(a.args[1], "wb").write(first.get_bytes(a.args[0])); print("OK")
     elif c == "sha": print(first.sha(a.args[0]))
     elif c == "rm": first.rm(a.args[0]); print("OK")
     elif c == "mkdir": first.mkdir(a.args[0]); print("OK")
-    elif c == "push-app": push_app(a, ts)
-    elif c == "install":
-        if not usb: raise SystemExit("USB が要ります")
-        print(usb.install(a.args[0]))
-    elif c == "boot":
-        if not usb: raise SystemExit("USB が要ります")
-        usb.boot(a.args[0]); print("OK")
+    elif c == "push-app": push_app(a, usb)
+    elif c == "install": print(usb.install(a.args[0]))
+    elif c == "boot": usb.boot(a.args[0]); print("OK")
     elif c == "apps":
         for p, s in sorted(first.ls("/apps", True).items()):
             if p.endswith("/app.json"):
                 j = json.loads(first.get_bytes(p)); print(p.split("/")[2], j.get("name"), "v" + str(j.get("version")), (j.get("sha256") or "")[:12])
-    elif c == "sync": sync(a, ts)
-    elif c == "bench": bench(a, ts)
+    elif c == "sync": sync(a, usb)
+    elif c == "bench": bench(a, usb)
     else: ap.error("知らない命令: " + c)
 
 
