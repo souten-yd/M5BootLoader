@@ -14,6 +14,7 @@
 #include <vector>
 #include "installer.h"
 #include "sdcat.h"
+#include "sdlock.h"
 
 namespace sdstore {
 
@@ -32,12 +33,20 @@ inline bool begin() {
   return g_open;
 }
 
+// SD を切り離す（USB ストレージで PC にドライブとして見せる前後）。次の begin() で読み直す
+inline void unmount() {
+  sdlock::Guard g;
+  if (g_open) SD.end();
+  g_open = false;
+}
+
 // 使い終わり。カードは開いたままにする（抜かれたら次の begin() で読み直す）。バスも画面も触らない
 inline void end() {}
 
 // /apps を読んで一覧にする。カードが無い・/apps が無い・読めない項目は出さない（SD が無いときは空）。
 // 返り値: カードが読めたか（読めても /apps が無ければ一覧は空）
 inline bool scan(std::vector<sdcat::App> &out) {
+  sdlock::Guard guard;
   out.clear();
   if (!begin()) { end(); return false; }
   File root = SD.open("/apps");
@@ -65,6 +74,8 @@ inline bool scan(std::vector<sdcat::App> &out) {
       bool vs = true;
       a.sha256 = sdcat::normSha(doc["sha256"] | "", vs);
       a.size = sz;
+      a.description = doc["description"] | "";
+      a.icon = sdcat::decodeIcon(doc["icon"] | "");
       if (a.name.empty() || a.version.empty() || !vs) continue;
       out.push_back(a);
     }
@@ -76,6 +87,7 @@ inline bool scan(std::vector<sdcat::App> &out) {
 
 // app.bin を PSRAM へ全部読む（1 つの SD セッション）。成功なら buf（呼び出し側が free）と、数えた sha256（16 進）を返し、空の文字列。失敗は理由。
 inline String load(const sdcat::App &a, uint8_t *&buf, String &shaOut) {
+  sdlock::Guard guard;
   buf = nullptr;
   buf = (uint8_t *)ps_malloc(a.size);
   if (!buf) return "メモリが足りません（像が大きすぎます）";
