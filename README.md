@@ -17,7 +17,7 @@ M5Stack 用の小さなランチャー（最小の BIOS）。フラッシュの 
 - アプリの区画を中身の大きさに合わせて持つ（区画表をランチャーが書き換える）
 - アプリ側は `shim/launcher_shim.h` を入れ、`setup()` の最初で `launcher::begin("<id>", VERSION)` を呼ぶだけ。リセットでランチャーへ戻れる
 
-設計の詳細は [docs/design.md](docs/design.md)。
+設計の詳細は [docs/design.md](docs/design.md)。**入れる・書く・直すときの決まりは [docs/rules.md](docs/rules.md)**（書く前の確かめ・アプリ側の shim・困ったときの戻し方）。
 
 ## 入れ方（概要）
 
