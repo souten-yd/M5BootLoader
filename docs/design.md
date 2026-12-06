@@ -341,3 +341,66 @@ coredump data coredump 0xFF0000 0x10000  ← 今のまま
 5. SD: `/apps/<id>/app.bin`・`app.json` を置く。メニュー › SD を読み直す → 一覧に SD の行。入れて起動 → 同じなら写さずに起動・違えば写す。写した後・SD を抜いた後も画面が更新されること（SPI の取り合い）。シリアル（115200）の `sd`・`slots`・`ledger`・`pt` が使える。
 6. 戻る: ChaosWatch・SplashBox（新しい shim）→ リセットでランチャーへ戻ること。コンパニオン → 「戻れないアプリです」の確認が出て、起動後は USB の手順（otadata を消す）でしか戻れないこと。
 戻し方: `esptool … write_flash 0 cores3-now.bin`（手順 1 のバックアップ全体）。ランチャーが動かないだけなら `esptool … erase_region 0xe000 0x2000`（otadata を消す＝ factory）。USB の書き込みモードは CoreS3 のリセットボタンの長押し。
+
+## 15. CoreS3 の SD を正本にする（2026-12-06）: SD への書き込み 3 経路・LRU・更新あり
+
+依頼: 「SD に USB や Wi-Fi から書き込めるようにして、そこからアプリを読み込む形にしたい。アプリをいっぱい増やしたい」「USB より Wi-Fi が速ければ併用して高速化」。14 章の SD の保管庫（`/apps/<id>/`）はそのまま土台にする。
+
+### 15.1 SD が正本・面はキャッシュ
+- アプリは `/apps/<id>/app.bin` と `app.json`（`{"name","version","sha256"}` に任意の `"description"`（1 行）と `"icon"`（32×32 の RGB565 をリトルエンディアンで 2048 バイト並べ、base64。ちょうど 2048 バイトでなければ無視）。
+- 一覧（アプリ）に左にアイコン（無ければ頭文字）・名前・状態を出す。状態: **面にある**（緑）／**SD だけ**（水色）／**更新あり**（橙。SD の版が面の版と違う＝新しい）／目録の更新あり（Wi-Fi の目録・従来どおり）。
+- 更新あり: 面に入れたときの sha256 を台帳 `h<offset>` に残し、SD の sha256 と比べる（`sdcat::needsUpdate`。どちらかが無ければ版の文字列で SD の方が新しいときだけ）。**起動の操作（一覧から・電源投入の自動起動）で SD の新しい版を入れ替えてから起動**する。
+- 選ぶと、同じ sha256 の像が面にあれば写さず起動、無ければ SD から面へ入れる（14.3 のとおり。sha256 を照合してからフラッシュに触る）。
+- **面が足りないとき（LRU）**: 台帳 `u<offset>`（起動・入れたときの通し番号 `seq`）で最後に使った順を持ち、**SD に元があるアプリの区画だけ**を古い順に、入る所まで最小限空ける（`src/applru.h`・host 試験 `test_applru`）。SD に元が無い（ソースの無いコンパニオンなど）アプリは動かさない。空けた名前は結果の画面に出す。区画表の作り直しは既存の `ptable`（64KB 境界・最大 16 面・md5 行）のまま、nvs・otadata・ランチャー・coredump は動かさない。台帳の既存のキー（`p<offset>`・`O_<id>`・`lastoff`・`pend`・`res`）は互換のまま、`h<offset>`・`u<offset>`・`seq` を足した。
+- 注意: 空ける区画のうち、新しい像の書き先に重なるものは書き始めで壊れる（失敗しても元の表のまま・SD から戻せる）。
+
+### 15.2 USB の方式の調べ（実装の前の調査）
+MSC（USB ストレージ）は TinyUSB で USB-OTG を使う。今のランチャーとアプリは `ARDUINO_USB_MODE=1`（USB-Serial-JTAG の CDC。書き込み・シリアルが使える）。同じ USB の口で、ESP32-S3 は **PHY を USB-Serial-JTAG と USB-OTG のどちらかへ切り替える**。調べたこと:
+- 手元の arduino-esp32 3.3.13（`~/.platformio/packages/framework-arduinoespressif32`）: `cores/esp32/main.cpp:113` は `!ARDUINO_USB_MODE` のときだけ起動で TinyUSB を始める。つまり `USB_MODE=1` でも、`USB.begin()` を呼べば実行中に OTG へ切り替わる（`USBMSC.h` は `CONFIG_TINYUSB_MSC_ENABLED` が条件で、pioarduino の esp32s3 の sdkconfig は `=y`）。`esp32-hal-tinyusb.c:590` の `usb_switch_to_cdc_jtag()`（OTG を止めて RTC_CNTL_USB_CONF の PHY 選択を戻し、バスをリセットして JTAG へ戻す）は **static で、`RESTART_BOOTLOADER` の再起動の前にだけ呼ばれる**（同 :700-703）。
+- 出典（Web・読むだけ）: ① esp-idf#9826 の再現（https://github.com/johnboiles/esp32-tinyusb-reset-bug）: TinyUSB を使った後は **再起動しても USB-Serial-JTAG が戻らない**。直すには TinyUSB を外して PHY を作り直す（`usb_new_phy(.controller = USB_PHY_CTRL_SERIAL_JTAG)`）。② arduino-esp32#10857（https://github.com/espressif/arduino-esp32/issues/10857）: `USB.begin()` の後は `ESP.restart()` では USB が戻らず、電源の入れ直しかリセットが要る。回避は `usb_switch_to_cdc_jtag()` を再起動の前に呼ぶこと。メンテナーは 3.3.1 以降で直ったと言うが、報告者の確認は無いまま閉じている。③ esp32.com のスレッド（https://esp32.com/viewtopic.php?p=96332 ほか）は、MSC を初期化すると口が OTG になり JTAG は見えなくなる、という説明（本文は閲覧側の制限で全部は読めず、検索結果の要約）。④ M5Stack（https://docs.m5stack.com/en/core/cores3）: CoreS3 の書き込みモードは**リセットボタンを緑の LED が点くまで長押し**。CoreS3 の資料の build_flags は `ARDUINO_USB_MODE=1`。
+- 3 つの案の判断:
+  1. **(i) ランチャーを OTG で作る**（`USB_MODE=0`）: アプリ（JTAG の CDC）を起動したとき PHY が OTG のまま残る危険がある（上の ①②。RTC 側の選択は再起動で戻らない）。アプリの USB が全部壊れるので**採らない**。
+  2. **(ii) OTG のランチャーで esptool の自動リセット**: OTG の CDC は DTR/RTS で書き込みモードへ入れない。書き込みは毎回リセット長押しになる。**採らない**。
+  3. **(iii) 採用**: ランチャーは JTAG のまま。メニューの「USB ストレージ」を選んだ間**だけ**実行中に `USB.begin()` で OTG へ切り替え（別のファームではなく同じ像の中のモード）、終了（PC の取り外し・画面の戻る）で `usb_switch_to_cdc_jtag()` と同じ手順（`usbmsc.h` の `finishAndRestart`。static で呼べないので写した）で PHY を戻して再起動する。普段は今までと同じ JTAG なので、書き込み・シリアル・アプリは影響を受けない。
+- **未確認（実機で確かめる）**: 終了後に USB-Serial-JTAG が戻るか（戻らないときの逃げ道はリセットの長押し。電源が入り直り、RTC の選択も初期に戻る見込み）、Windows・macOS・Linux での認識、SD の書き込み速度、取り外し（イジェクト）の検知。**USB ストレージを使わなくても Wi-Fi・USB シリアルで足りる**ので、使う前に確認の画面を挟んである。
+
+### 15.3 USB シリアルの転送命令（`src/sdremote.h`）
+1 行の命令（115200・改行区切り）。パスは `xfer::okPath`（`..`・`\`・`//`・制御文字・`.tmp` 終わりを拒否・120 文字まで・SD の外へ出ない）。
+| 命令 | 応答 |
+|---|---|
+| `caps` | `OK xfer 1 block=16384 window=2` |
+| `ls [-r] <dir>` | `D <path>` / `F <path> <size>` の行 → `END`（無ければ `ERR notdir`） |
+| `put <path> <size> <crc32>` | `READY <block> <window>` → PC は block バイトずつ流す（**応答を待たず window 個まで先送り**）。1 ブロック書くごとに `.` → 全部届いたら CRC32 を照合し `.tmp` を置き換え → `OK <size> <crc32>`（失敗は `ERR path|size|sd|open|timeout|write|crc|rename`） |
+| `get <path>` | `DATA <size>` + 生のバイト列 + `\nOK <crc32>` |
+| `sha <path>` | `OK <size> <sha256>` |
+| `rm <path>` | `OK`（フォルダは中身ごと） |
+| `mkdir <path>` | `OK` |
+| `install <id>` | SD から面へ入れる（`INSTALLING` → `OK installed …` / `ERR …`。区画表を作り直すときは再起動する） |
+| `boot <id>` | `OK booting` → 起動 |
+- 速さの工夫: ブロック 16KB（ChaosHead の sdput は 4KB・応答待ち・CRC はビット演算で約 180KB/s だった）・窓 2・CRC32 は 256 要素の表引き・受信リングを 24KB（`Serial.setRxBufferSize`）・put の間は CPU を 240MHz・SD へは 16KB ずつまとめて書く。
+- 既存の `help|slots|pt|ledger|wifi|sd|diag|erase` はそのまま。
+
+### 15.4 Wi-Fi 転送（`src/sdweb.cpp`・`sdweb_page.h`）
+メニューの「Wi-Fi 転送」（Wi-Fi は既存の設定を使う）。画面に住所（`http://<IP>/`）と**6 桁の暗証番号**（起動ごとの乱数）・今の転送・受け取った件数を出す。別のタスクの HTTP サーバー（ポート 80）で、**この間も USB シリアルの命令が使える（併用）**。画面と SD は同じ SPI バスなので `sdlock.h` のロックで直列にする（SD はブロックごとに取って放す）。
+- 認証: ヘッダ `X-PIN`（ブラウザのダウンロードだけ `?pin=`）。5 回違うと 60 秒受け付けない。`GET /` と `GET /api/ping` だけ暗証番号なし。
+- API: `GET /api/ls?path=` `GET /api/apps` `PUT /api/sd/<path>`（Content-Length 必須・任意の `X-CRC32`・`.tmp` → 照合 → 置き換え・受信は 16KB ずつ溜めてまとめて書く）`GET /api/sd/<path>` `DELETE /api/sd/<path>` `POST /api/mkdir?path=` `POST /api/register/<id>?name=&version=&description=`（機器が `/apps/<id>/app.bin` の sha256 を数えて `app.json` を作る・更新する。icon は残す）。curl: `curl -H "X-PIN: 123456" -T app.bin http://<IP>/api/sd/apps/demo/app.bin`。
+- ブラウザ用の 1 ページ: 一覧・移動・アップロード（複数・フォルダごと）・削除・フォルダ作成・アプリの登録（bin を選ぶと送って `register`）。
+- 終了（戻る）でサーバーを止め、Wi-Fi を切り、SD を読み直す。
+
+### 15.5 PC 側の道具 `tools/sdctl.py`
+USB（`--port`・省略時は Espressif の USB が 1 つだけならそれ）と Wi-Fi（`--host`・`--pin`）の片方・両方で使う（pyserial が要る。USB を開くとき DTR/RTS を動かさない）。
+- `ls [-r] <dir>`・`put <local> <sd>`・`get`・`sha`・`rm`・`mkdir`・`apps`・`install <id>`・`boot <id>`（USB のみ）。
+- `push-app <id> <firmware.bin> --name N --version V [--description D] [--icon icon.png] [--install]`: `app.bin` を送ってから sha256 入りの `app.json` を置く（`--install` は USB で面へ入れるところまで）。
+- `sync <手元のフォルダ> <SD のフォルダ> [--delete-extra] [--verify] [--dry-run] [--last 相対パス…]`: SD 側の `<SD のフォルダ>/.sha256sum`（sha256 の台帳）と一覧のサイズで差分だけ送る。例: ChaosHead の素材（90MB・1761 ファイル）は `sdctl.py sync .runtime/sd/ChaosHead /ChaosHead`。アプリのデータの置き場は SD の中のアプリ自身のフォルダ（ランチャーは関与しない）。
+- `--via usb|wifi|both|auto`（既定 auto）: 両方つながると、**最初に 256KB の試し送りを単独（USB・Wi-Fi）と併用で行い**、併用の合計が単独の最速より 15% 以上速いときだけ併用、そうでなければ速い方を使う（SD の書き込みが上限なら併用は効かない）。併用はファイル単位の共有キューを 2 本の経路が取り合う（大きいファイルから）。
+- `bench [--size N]`: 経路ごとの put・get と併用 put の合計を MB/s で出す（`/.bench/` に置いて消す）。実測は実機で（この版では未測定。host では模擬の機器で動きだけ確かめた）。
+
+### 15.6 host 試験・ビルド
+`test_xfer`（パスの検査・CRC32・URL・HTTP の読み取り・put の引数・暗証番号）・`test_applru`（LRU の選び方）・`test_sdcat`（更新あり・アイコン・版の比較）を追加。`pio run -e cores3 -e stopwatch` は両方通る。
+
+### 15.7 実機で確かめる手順（USB は持ち主が扱う）
+1. 書き込みは cores3_install.py の手順のまま（`-t upload` はしない）。ランチャー面 0x2C0000 に収まる（firmware.bin はビルドの出力を見る）。
+2. SD に `/apps/<id>/app.bin`・`app.json` を置く（`sdctl.py push-app`）。一覧に「SD だけ」→ 入れて起動 → 「面にある」。SD の版を変えて再度 push → 「更新あり」→ 起動で入れ替わる。
+3. 面を埋めて、SD 元ありのアプリを入れる → 一番古いものが空く（結果の画面に名前）。コンパニオンは空かない。
+4. USB シリアル: `sdctl.py bench --port …`・`sync`。Wi-Fi 転送: ブラウザで住所と暗証番号。`--host … --pin …` で bench。`--via auto` の選択を見る。
+5. USB ストレージ（最後に）: 開始 → PC にドライブ → 書く → 取り外し → ランチャーに戻り（結果の画面）、USB シリアルが戻ること。戻らなければリセットの長押し。

@@ -70,3 +70,6 @@
 - pioarduino の platform 55.03.313（arduino-esp32 3.3.13）に固定します。共有の `~/.platformio` を使う他のプロジェクトも同じ版です。
 - 別の版の platform（例: `espressif32@6.x` の Arduino 2.x）を使うプロジェクトは、`platformio.ini` の `[platformio]` に `core_dir = ~/.platformio-<名前>` を書いて、置き場を分けます。分けないと共有の framework を上書きし、ほかのプロジェクトのビルドが壊れます（2026-12-06 に起きた）。
 - ほかの担い手のビルドを `pkill -f "pio run"` のように広く止めない。自分の PID だけを止めます。
+
+## USB ストレージの間は USB シリアルが切れる（CoreS3・2026-12-06）
+メニューの「USB ストレージ」は SD を PC のドライブにするため、その間 USB は OTG になり、esptool・シリアルの命令は使えません。終了（ドライブの取り外し・画面の戻る）でランチャーが USB を元に戻して再起動します。戻らないときはリセットの長押し（CoreS3 はこれで書き込みモードにも入れる）。この状態で `-t upload` はしません（上の 1）。
