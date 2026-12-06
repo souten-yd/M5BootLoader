@@ -19,7 +19,7 @@ namespace sdremote {
 
 constexpr size_t kBlock = 16384;
 constexpr int kWindow = 2;           // 応答を待たずに先送りできるブロック数。受信リング（main.cpp の setRxBufferSize）に収まる値
-constexpr size_t kRxBuffer = 24576;  // kBlock * (kWindow - 1) + 余裕
+constexpr size_t kRxBuffer = kBlock * kWindow + 8192;  // 先送りの全部（kBlock * kWindow）＋余裕。24KB（kWindow - 1 分）では 2 つ目のブロックがこぼれ、put が ERR timeout になった（実機 2026-12-06）
 
 inline bool writeAll(const uint8_t *b, size_t n) {
   size_t o = 0;

@@ -65,10 +65,33 @@ class Usb:
         self.ser.timeout = 0.2
         self.ser.dtr = False   # 開いてもリセットさせない
         self.ser.rts = False
+        self.ser.write_timeout = 3   # 機器が受け取らない間（再起動中）に write が止まり続けないように
         self.ser.open()
         self.lock = threading.Lock()
         self.block, self.window = BLOCK_DEFAULT, WINDOW_DEFAULT
-        self.caps()
+        # DTR/RTS を動かさなくても、CoreS3 は口を開くと再起動する（実機 2026-12-06: rst:0x15 USB_UART_CHIP_RESET）。
+        # 再起動の間に書くと USB-Serial-JTAG の口が詰まり、その後の書き込みが全部止まる（実機で確認）。
+        # そのため起動の出力が静まるまで（出力が 1.2 秒途切れるまで・最長 6 秒）何も書かずに読み流してから、caps をくり返す。
+        # 再起動の記録（rst:）が見えたら、そこから 5 秒は書かない（起動の終わりまでに書くと詰まった。実測で 3.5 秒は不可・7 秒は可）。
+        # 何も出ないとき（直前に別の道具がリセットした）も 5 秒待つ。一度詰まると機器のリセット（esptool の hard-reset）まで戻らない。
+        quiet_end, last, seen, booted = time.time() + 9, time.time(), False, None
+        while time.time() < quiet_end:
+            data = self.ser.read(4096)
+            if data:
+                last, seen = time.time(), True
+                if b"rst:" in data and booted is None:
+                    booted = time.time()
+            elif time.time() - last > (1.2 if seen else 5) and (booted is None or time.time() - booted > 5):
+                break
+        end = time.time() + 10
+        while True:
+            try:
+                self.caps()
+                break
+            except Exception:
+                if time.time() > end:
+                    raise DevError("USB: ランチャーが応答しない（" + port + "）")
+                time.sleep(0.5)
 
     def readline(self, timeout=5):
         end = time.time() + timeout
@@ -97,7 +120,7 @@ class Usb:
 
     def caps(self):
         with self.lock:
-            r = self.command("caps", timeout=3)[-1]
+            r = self.command("caps", timeout=1.5)[-1]
         for kv in r.split()[3:]:
             k, _, v = kv.partition("=")
             if k == "block": self.block = int(v)
@@ -136,7 +159,7 @@ class Usb:
                 ln = self.readline(10)
                 if ln.startswith("READY"):
                     _, b, w = ln.split()
-                    block, window = int(b), int(w)
+                    block, window = int(b), int(os.environ.get("SDCTL_WINDOW", w))   # SDCTL_WINDOW=1 は古い機器（受信の入れ物が足りない版）への逃げ道
                     break
                 if ln.startswith("ERR"):
                     raise DevError("put: " + ln)
@@ -176,8 +199,12 @@ class Usb:
             if ln.startswith("ERR"): raise DevError("get: " + ln)
             if not ln.startswith("DATA "): raise DevError("get: " + ln)
             n = int(ln.split()[1])
-            self.ser.timeout = 10
-            data = self.ser.read(n)
+            # 全体の時間ではなく「途切れ」で打ち切る（USB シリアルは約 0.2MB/s で、2MB は 10 秒を超える。実機 2026-12-06）
+            chunks, got, last = [], 0, time.time()
+            while got < n and time.time() - last < 10:
+                part = self.ser.read(min(65536, n - got))
+                if part: chunks.append(part); got += len(part); last = time.time()
+            data = b"".join(chunks)
             self.ser.timeout = 0.2
             if len(data) != n: raise DevError("get: short read")
             self.readline(5)                      # 空行（"\n" の後の改行）

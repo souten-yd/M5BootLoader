@@ -403,4 +403,21 @@ USB（`--port`・省略時は Espressif の USB が 1 つだけならそれ）�
 2. SD に `/apps/<id>/app.bin`・`app.json` を置く（`sdctl.py push-app`）。一覧に「SD だけ」→ 入れて起動 → 「面にある」。SD の版を変えて再度 push → 「更新あり」→ 起動で入れ替わる。
 3. 面を埋めて、SD 元ありのアプリを入れる → 一番古いものが空く（結果の画面に名前）。コンパニオンは空かない。
 4. USB シリアル: `sdctl.py bench --port …`・`sync`。Wi-Fi 転送: ブラウザで住所と暗証番号。`--host … --pin …` で bench。`--via auto` の選択を見る。
+
+### 15.8 実機での確認（CoreS3・2026-12-06）
+書いたのはランチャーの面（0x10000）だけ。区画表・nvs・アプリの面は変えていない（書く前に 16MB 全体を控えた）。
+| 確かめたこと | 結果 |
+|---|---|
+| 起動・SD の認識・4 つの面の名乗り | 可（`slots` に companion・splashbox・chaoswatch・chaoshead、`sd` に apps=1） |
+| USB シリアルの put/get（64KB・2MB・4MB、CRC と中身の一致） | 可。put 約 0.24 MB/s、get 約 0.20 MB/s（USB-Serial-JTAG の上限に近い） |
+| `push-app` → 一覧に SD のアプリ（版・sha256） | 可 |
+| `install`: 同じ像は写さない／違う像は面へ入れ替え | 可（`installed (same)`／`installed … (in place)`、面の img と ver が変わった） |
+| 電源投入の自動起動での入れ替え・LRU で面を空ける | 未（LRU は host 試験だけ。空きが 7MB あり、実機で埋める試験はしていない） |
+| Wi-Fi 転送・USB/Wi-Fi の併用 | 未（Wi-Fi の設定が空） |
+| USB ストレージ | 未（終了後に USB が戻らないときはリセットの長押しが要るため、持ち主の手元で確かめる） |
+
+実機で見つけて直したこと:
+- **受信の入れ物が先送りより小さかった**: `kRxBuffer` が 24KB（kBlock×(kWindow−1)＋余裕）で、窓 2（32KB）の 2 つ目がこぼれ、put が `ERR timeout`。kBlock×kWindow＋8KB にした。
+- **PC 側の get が 10 秒で打ち切っていた**: 約 0.2MB/s なので 2MB を超えると欠ける。途切れ（10 秒）で打ち切るようにした。
+- **起動中に書くと USB の口が詰まる**: CoreS3 は口を開くと再起動することがあり（`rst:0x15 USB_UART_CHIP_RESET`）、起動の終わり（約 4 秒）より前に書くと、以後の書き込みがすべて時間切れになり、機器のリセット（esptool の hard-reset）まで戻らない。`sdctl.py` は起動の出力が静まるまで（再起動の記録から 5 秒・何も出ないときも 5 秒）書かない。
 5. USB ストレージ（最後に）: 開始 → PC にドライブ → 書く → 取り外し → ランチャーに戻り（結果の画面）、USB シリアルが戻ること。戻らなければリセットの長押し。
