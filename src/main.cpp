@@ -39,6 +39,7 @@ namespace {
 constexpr uint16_t C_BG = 0x0000, C_FG = 0xFFFF, C_DIM = 0x7BEF, C_ACCENT = 0x07FF, C_WARN = 0xFD20, C_ERR = 0xF800, C_OK = 0x07E0;
 constexpr uint16_t C_CARD = 0x0841, C_BTN = 0x2945, C_FOCUS = 0xFFE0, C_GO = 0x0320;
 constexpr uint32_t AUTO_SPLASH_MS = 1500;   // 起動の最初にランチャーに留まれる時間
+constexpr uint32_t AUTO_SPLASH_USB_MS = 10000;   // PC が USB から再起動させたときの待ち（命令が届けば留まる）
 constexpr int kMaxSlots = ptable::kMaxApps;
 const ui::Board &B = board::kScreen;
 const int W = B.w, CX = B.w / 2;
@@ -118,6 +119,7 @@ const char *resetName(esp_reset_reason_t r) {
     case ESP_RST_DEEPSLEEP: return "deepsleep";
     case ESP_RST_BROWNOUT: return "brownout";
     case ESP_RST_EXT: return "ext";
+    case ESP_RST_USB: return "usb";
     default: return "other";
   }
 }
@@ -1575,6 +1577,37 @@ void serialCommand(String line) {
   } else if (line == "ledger") {
     Serial.printf("try=%u ok=%u lastoff=0x%X auto=%d failed=%d ptv=%u\n", ledger::getU("try"), ledger::getU("ok"), ledger::lastOff(), cfg.autoStart, failedBoot, ledger::getU("ptv"));
     for (auto &s : slots) Serial.printf("%s=%s\n", ledger::partKey(s.off).c_str(), ledger::get(ledger::partKey(s.off).c_str()).c_str());
+  } else if (line.startsWith("prov ")) {
+    // USB からの設定の書き込み（ControlDeck が PC につながった機器へ送る）。
+    // prov {"ssid":..,"pass":..,"url":..,"key":..,"name":..} 。無い項目は今の値のまま。返事は 1 行の JSON（パスワード・鍵は返さない）。
+    JsonDocument d;
+    if (deserializeJson(d, line.substring(5))) { Serial.println("{\"ok\":0,\"error\":\"bad json\"}"); return; }
+    Cfg next = cfg;
+    if (d["ssid"].is<const char *>()) next.ssid = d["ssid"].as<String>();
+    if (d["pass"].is<const char *>()) next.pass = d["pass"].as<String>();
+    if (d["url"].is<const char *>()) { String u = d["url"].as<String>(); while (u.endsWith("/")) u.remove(u.length() - 1); next.url = u; }
+    if (d["key"].is<const char *>()) next.key = d["key"].as<String>();
+    if (d["name"].is<const char *>() && d["name"].as<String>().length()) next.name = d["name"].as<String>().substring(0, 32);
+    if (next.url.length() && !next.url.startsWith("http://") && !next.url.startsWith("https://")) { Serial.println("{\"ok\":0,\"error\":\"bad url\"}"); return; }
+    cfg = next;
+    store::save(cfg);
+    catalogLoaded = false;
+    Serial.printf("{\"ok\":1,\"ssid\":\"%s\",\"url\":\"%s\",\"key\":%d,\"name\":\"%s\"}\n", cfg.ssid.c_str(), cfg.url.c_str(), cfg.key.length() ? 1 : 0, cfg.name.c_str());
+    if (screen == Screen::Menu || screen == Screen::Clock) draw();
+  } else if (line == "prov test") {
+    // 保存した Wi-Fi に実際につなぎ、ControlDeck の目録まで取れるかを確かめる（つながらない理由を返す）
+    if (!cfg.wifiSet()) { Serial.println("{\"ok\":0,\"stage\":\"wifi\",\"error\":\"no ssid\"}"); return; }
+    bool up = ctl::wifiConnect(cfg, 20000);
+    int st = (int)WiFi.status();
+    if (!up) { ctl::wifiOff(); Serial.printf("{\"ok\":0,\"stage\":\"wifi\",\"status\":%d}\n", st); return; }
+    String ip = WiFi.localIP().toString();
+    int rssi = WiFi.RSSI();
+    String err;
+    int n = cfg.ready() ? ctl::fetchApps(cfg, catalog, err) : -1;
+    if (n >= 0) catalogLoaded = true;
+    ctl::wifiOff();
+    if (n < 0) Serial.printf("{\"ok\":0,\"stage\":\"controldeck\",\"ip\":\"%s\",\"rssi\":%d,\"error\":\"%s\"}\n", ip.c_str(), rssi, cfg.ready() ? err.c_str() : "no key");
+    else Serial.printf("{\"ok\":1,\"ip\":\"%s\",\"rssi\":%d,\"apps\":%d}\n", ip.c_str(), rssi, n);
   } else if (line == "wifi") {   // パスワードと鍵は出さない
     Serial.printf("ssid=%s url=%s key=%s name=%s tz=%d\n", cfg.ssid.c_str(), cfg.url.c_str(), cfg.key.length() ? "set" : "none", cfg.name.c_str(), cfg.tzMin);
   } else if (line == "sd") {
@@ -1625,7 +1658,7 @@ void serialPoll() {
   while (Serial.available()) {
     char c = Serial.read();
     if (c == '\n' || c == '\r') { serialCommand(buf); buf = ""; }
-    else if (buf.length() < 200) buf += c;
+    else if (buf.length() < 1024) buf += c;   // prov の JSON（Wi-Fi・住所・鍵）が入る長さ
   }
 }
 
@@ -1655,11 +1688,15 @@ bool splashStay(int slot) {
   String name = slots[slot].known ? slots[slot].id : String("アプリ");
   if (const ctl::App *a = findCat(slots[slot].id)) name = a->name;
   uint32_t t0 = millis();
+  // PC が USB から再起動させたとき（ControlDeck の USB 設定・sdctl）は、命令が届くのを長めに待つ。
+  // USB から 1 行でも届いたらランチャーに留まる（読むのは後の serialPoll。ここでは消さない）
+  const uint32_t waitMs = esp_reset_reason() == ESP_RST_USB ? AUTO_SPLASH_USB_MS : AUTO_SPLASH_MS;
   M5.update();
-  while (millis() - t0 < AUTO_SPLASH_MS) {
+  while (millis() - t0 < waitMs) {
     M5.update();
     if ((board::kHasButtons && (M5.BtnA.wasPressed() || M5.BtnB.wasPressed())) || M5.Touch.getDetail().wasPressed()) return true;
-    float f = (float)(millis() - t0) / AUTO_SPLASH_MS;
+    if (Serial.available()) return true;
+    float f = (float)(millis() - t0) / waitMs;
     cv.fillScreen(C_BG);
     cv.setTextDatum(middle_center);
     if (SMALL) {
