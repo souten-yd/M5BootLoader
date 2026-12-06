@@ -6,6 +6,7 @@
 //             O_<id> = そのアプリの起動する区画の開始位置（UInt）、pend = 区画表を書き換える前に残す「あとで台帳へ載せる」印、
 //             res = 再起動をまたいで出す結果、ptv = 区画表の移し替え済みの版（2）、
 //             （旧）s0〜s3 = 面の番号の名乗り・last・A_<id>: 旧版のアプリが書く。起動のたびに読み取って上へ移し、消す。stay = アプリから戻ってきた印、req = 更新を頼まれた印、
+//             h<offset> = その区画に入れた像の sha256（SD の版との比較用）、u<offset> = その区画を最後に使った順序（LRU・seq の値）、seq = 使った順序の通し番号、
 //             auto = 自動起動（1=入）、sn = 最後に時刻を合わせた epoch
 //   cdcomp : 0.4.x のコンパニオンの設定。無いときだけ読んで cdwifi / cdctl へ取り込む。ランチャーで変えたら写しも書く
 //            （コンパニオンが cdwifi / cdctl を読むようになるまでの移行の間だけ）。
@@ -115,6 +116,8 @@ inline void putU(const char *k, uint32_t v) {
 inline String slotKey(int i) { return String("s") + i; }   // 旧: 面の番号（旧版のアプリの begin() がまだ書く）
 inline String actKey(const String &id) { return ("A_" + id).substring(0, 15); }   // 旧: 面の番号
 inline String partKey(uint32_t off) { char b[12]; snprintf(b, sizeof(b), "p%x", (unsigned)off); return b; }
+inline String shaKey(uint32_t off) { char b[12]; snprintf(b, sizeof(b), "h%x", (unsigned)off); return b; }
+inline String useKey(uint32_t off) { char b[12]; snprintf(b, sizeof(b), "u%x", (unsigned)off); return b; }
 inline String offKey(const String &id) { return ("O_" + id).substring(0, 15); }
 inline bool has(const char *k) {
   Preferences p;
@@ -154,6 +157,16 @@ inline bool lastBootFailed() {
   uint32_t t = p.getUInt("try", 0), ok = p.getUInt("ok", 0);
   p.end();
   return t != 0 && ok != t;
+}
+// 使った順序（LRU）: 起動・入れたときに区画へ通し番号を付ける。大きいほど新しい。記録なしは 0
+inline void touch(uint32_t off) {
+  Preferences p;
+  if (p.begin("cdlaunch", false)) {
+    uint32_t n = p.getUInt("seq", 0) + 1;
+    p.putUInt("seq", n);
+    p.putUInt(useKey(off).c_str(), n);
+    p.end();
+  }
 }
 constexpr uint32_t kNone = 0xFFFFFFFFu;
 inline uint32_t lastOff() { return getU("lastoff", kNone); }
