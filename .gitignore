@@ -1,0 +1,10 @@
+.pio/
+out/
+build/
+local.ini
+local*.ini
+*.local.ini
+.vscode/
+__pycache__/
+*.pyc
+src/idf_component.yml
