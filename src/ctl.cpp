@@ -1,0 +1,180 @@
+#include "ctl.h"
+#include <HTTPClient.h>
+#include <WiFi.h>
+#ifndef LAUNCHER_NO_TLS
+#include <WiFiClientSecure.h>
+#endif
+
+namespace ctl {
+namespace {
+WiFiClient plain;
+#ifndef LAUNCHER_NO_TLS
+WiFiClientSecure secure;
+#endif
+
+bool beginHttp(HTTPClient &http, const String &url) {
+#ifndef LAUNCHER_NO_TLS
+  if (url.startsWith("https://")) {
+    secure.setInsecure();   // LAN 内の自己署名を想定（コンパニオンと同じ。固定は未対応・第 2 段の署名で補う）
+    return http.begin(secure, url);
+  }
+#else
+  if (url.startsWith("https://")) return false;   // TLS なしのビルド（http の LAN のみ）
+#endif
+  return http.begin(plain, url);
+}
+String api(const Cfg &c, const String &path) { return c.url + "/api/v1/companion/device" + path; }
+void authorize(HTTPClient &http, const Cfg &c) {
+  http.addHeader("Authorization", "Bearer " + c.key);
+  http.addHeader("User-Agent", String("ControlDeckLauncher/") + LAUNCHER_VERSION);
+  http.addHeader("X-Firmware", String("launcher-") + LAUNCHER_VERSION);
+}
+String detailOf(const String &body, int code) {
+  JsonDocument doc;
+  if (!deserializeJson(doc, body) && doc["detail"].is<const char *>()) return String((const char *)doc["detail"]);
+  if (code <= 0) return String("通信できません（") + HTTPClient::errorToString(code) + "）";
+  return String("エラー ") + code;
+}
+}  // namespace
+
+bool wifiConnect(const Cfg &c, uint32_t timeoutMs) {
+  if (WiFi.status() == WL_CONNECTED) return true;
+  WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);   // 大きな受信を安定させる。使い終わったら wifiOff
+  WiFi.begin(c.ssid.c_str(), c.pass.c_str());
+  uint32_t t0 = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - t0 < timeoutMs) delay(50);
+  return WiFi.status() == WL_CONNECTED;
+}
+
+void wifiOff() {
+  WiFi.disconnect(true, false);
+  WiFi.mode(WIFI_OFF);
+}
+
+bool pair(const Cfg &c, const String &code, String &keyOut, String &error) {
+  HTTPClient http;
+  if (!beginHttp(http, api(c, "/pair"))) {
+    error = "ControlDeck の住所が正しくありません";
+    return false;
+  }
+  http.setTimeout(15000);
+  http.addHeader("Content-Type", "application/json");
+  JsonDocument req;
+  req["code"] = code;
+  req["name"] = c.name;
+  req["firmware"] = String("launcher-") + LAUNCHER_VERSION;
+  String body;
+  serializeJson(req, body);
+  int status = http.POST(body);
+  String resp = status > 0 ? http.getString() : String();
+  http.end();
+  if (status != 201) {
+    error = detailOf(resp, status);
+    return false;
+  }
+  JsonDocument doc;
+  if (deserializeJson(doc, resp) || !doc["key"].is<const char *>()) {
+    error = "応答を読めません";
+    return false;
+  }
+  keyOut = String((const char *)doc["key"]);
+  return true;
+}
+
+int fetchApps(const Cfg &c, std::vector<App> &out, String &error) {
+  out.clear();
+  HTTPClient http;
+  if (!beginHttp(http, api(c, "/apps"))) {
+    error = "住所が正しくありません";
+    return -1;
+  }
+  http.setTimeout(10000);
+  authorize(http, c);
+  int code = http.GET();
+  String resp = code > 0 ? http.getString() : String();
+  http.end();
+  if (code != 200) {
+    error = detailOf(resp, code);
+    return -1;
+  }
+  JsonDocument doc;
+  if (deserializeJson(doc, resp) || !doc["apps"].is<JsonArray>()) {
+    error = "目録を読めません";
+    return -1;
+  }
+  for (JsonObject o : doc["apps"].as<JsonArray>()) {
+    App a;
+    a.id = String((const char *)(o["id"] | ""));
+    a.name = String((const char *)(o["name"] | ""));
+    a.version = String((const char *)(o["version"] | ""));
+    a.sha256 = String((const char *)(o["sha256"] | ""));
+    a.url = String((const char *)(o["url"] | ""));
+    a.minLauncher = String((const char *)(o["min_launcher"] | ""));
+    a.size = o["size"] | 0;
+    if (a.id.isEmpty() || a.version.isEmpty() || a.sha256.length() != 64 || a.size == 0) continue;   // 欠けた項目は入れない
+    if (a.name.isEmpty()) a.name = a.id;
+    out.push_back(a);
+    if (out.size() >= 8) break;
+  }
+  return (int)out.size();
+}
+
+bool fetchTime(const Cfg &c, uint32_t &now, int &tzMin, String &error) {
+  HTTPClient http;
+  if (!beginHttp(http, api(c, "/status"))) {
+    error = "住所が正しくありません";
+    return false;
+  }
+  http.setTimeout(10000);
+  authorize(http, c);
+  int code = http.GET();
+  String resp = code > 0 ? http.getString() : String();
+  http.end();
+  if (code != 200) {
+    error = detailOf(resp, code);
+    return false;
+  }
+  JsonDocument doc;
+  if (deserializeJson(doc, resp)) {
+    error = "応答を読めません";
+    return false;
+  }
+  now = doc["now"] | 0;
+  tzMin = doc["utc_offset_min"] | 540;
+  return true;
+}
+
+bool postDiag(const Cfg &c, const String &json) {
+  HTTPClient http;
+  if (!beginHttp(http, api(c, "/diag"))) return false;
+  http.setTimeout(10000);
+  http.addHeader("Content-Type", "application/json");
+  authorize(http, c);
+  int code = http.POST(json);
+  http.end();
+  return code == 202;
+}
+
+String binUrl(const Cfg &c, const App &a) {
+  const String &u = a.url;
+  if (u.startsWith("http://") || u.startsWith("https://")) return u;
+  if (u.startsWith("/api/")) return c.url + u;
+  if (u.startsWith("/companion/")) return c.url + "/api/v1" + u;
+  if (u.startsWith("/")) return c.url + u;
+  return api(c, "/apps/" + a.id + "/bin");
+}
+
+int cmpVer(const String &a, const String &b) {
+  int i = 0, j = 0;
+  for (int k = 0; k < 4; k++) {
+    int x = 0, y = 0;
+    while (i < (int)a.length() && isDigit(a[i])) x = x * 10 + (a[i++] - '0');
+    while (j < (int)b.length() && isDigit(b[j])) y = y * 10 + (b[j++] - '0');
+    if (x != y) return x > y ? 1 : -1;
+    if (i < (int)a.length() && a[i] == '.') i++;
+    if (j < (int)b.length() && b[j] == '.') j++;
+  }
+  return 0;
+}
+}  // namespace ctl

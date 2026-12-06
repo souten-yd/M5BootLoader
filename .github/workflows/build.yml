@@ -1,0 +1,178 @@
+name: build
+
+# push・PR・手動: host の試験と、2 機種（StopWatch・CoreS3）のビルド・大きさの確認。
+# タグ v*: 上に加えて、Release に bin・StopWatch の工場の像・sha256・書き込みの手順を載せる。
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # ランチャーの区画（factory）の大きさ: 0x2C0000（StopWatch は 0x20000 から、CoreS3 は 0x10000 から）
+  LAUNCHER_PART_SIZE: 2883584
+
+jobs:
+  host-tests:
+    name: Host tests (CMake / ctest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio
+            ~/.cache/pip
+          key: pio-${{ runner.os }}-${{ hashFiles('platformio.ini') }}
+          restore-keys: |
+            pio-${{ runner.os }}-
+
+      # test_ptable・test_cores3_tool は gen_esp32part.py（arduino-esp32 の tools/）を使う。platform の取得で手に入る
+      - name: Install PlatformIO (pioarduino core) and fetch the framework
+        run: |
+          python -m pip install --upgrade pip
+          pip install "https://github.com/pioarduino/platformio-core/archive/refs/tags/v6.2.0.post1.zip"
+          pio pkg install -e stopwatch
+          test -f "$HOME/.platformio/packages/framework-arduinoespressif32/tools/gen_esp32part.py"
+
+      - name: Build and run tests
+        run: |
+          cmake -S test -B build/test
+          cmake --build build/test
+          ctest --test-dir build/test --output-on-failure
+
+  firmware:
+    name: Firmware (${{ matrix.env }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        env: [stopwatch, cores3]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio
+            ~/.cache/pip
+          key: pio-${{ runner.os }}-${{ hashFiles('platformio.ini') }}
+          restore-keys: |
+            pio-${{ runner.os }}-
+
+      # pioarduino の土台（arduino-esp32 3.x）は pioarduino の PlatformIO core フォークで作る。platform は platformio.ini で 55.03.313 に固定
+      - name: Install PlatformIO (pioarduino core)
+        run: |
+          python -m pip install --upgrade pip
+          pip install "https://github.com/pioarduino/platformio-core/archive/refs/tags/v6.2.0.post1.zip"
+          pio --version
+
+      - name: Build
+        run: pio run -e ${{ matrix.env }}
+
+      - name: Check size (launcher partition) and tag version
+        run: |
+          BIN=.pio/build/${{ matrix.env }}/firmware.bin
+          SIZE=$(stat -c %s "$BIN")
+          echo "firmware: $SIZE bytes (limit $LAUNCHER_PART_SIZE)"
+          test "$SIZE" -le "$LAUNCHER_PART_SIZE"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            INI_VER=$(sed -n 's/.*-DLAUNCHER_VERSION=\\"\([^"\\]*\)\\".*/\1/p' platformio.ini | head -1)
+            echo "platformio.ini version: $INI_VER / tag: ${GITHUB_REF_NAME}"
+            test "v${INI_VER}" = "${GITHUB_REF_NAME}"
+          fi
+
+      - name: Collect release files
+        run: |
+          mkdir -p release
+          cp .pio/build/${{ matrix.env }}/firmware.bin release/launcher-${{ matrix.env }}.bin
+          if [ "${{ matrix.env }}" = "stopwatch" ]; then
+            # 初回に USB で 1 回だけ書く 16MB の 1 枚（ブートローダー・区画表・ランチャー。アプリは含まない）。書くと全体が消える
+            PYTHON="$HOME/.platformio/penv/bin/python" bash tools/make-factory-image.sh \
+              -b .pio/build/stopwatch -o release/launcher-stopwatch-factory-16MB.bin
+          fi
+          cd release
+          for f in *.bin; do sha256sum "$f" > "$f.sha256"; done
+          ls -l
+          cat *.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: launcher-${{ matrix.env }}-${{ github.sha }}
+          path: release/
+          if-no-files-found: error
+
+  release:
+    name: Release (tags only)
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [host-tests, firmware]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: launcher-*
+          path: dist
+          merge-multiple: true
+
+      - name: Write release notes
+        run: |
+          ls -l dist
+          {
+            echo "## M5BootLoader ${GITHUB_REF_NAME}"
+            echo
+            echo "M5Stack StopWatch / CoreS3 用のランチャー（最小の BIOS）。**書き込み前に、機器の全体のバックアップを取ってください**（\`esptool read_flash 0 0x1000000 backup.bin\`）。"
+            echo
+            echo "### ファイル"
+            echo
+            echo "| ファイル | 機種 | 書く場所 |"
+            echo "|---|---|---|"
+            echo "| \`launcher-stopwatch.bin\` | StopWatch | 0x20000（ランチャーの区画。更新用） |"
+            echo "| \`launcher-cores3.bin\` | CoreS3 | 0x10000（ランチャーの区画。更新用） |"
+            echo "| \`launcher-stopwatch-factory-16MB.bin\` | StopWatch | 0x0（16MB の 1 枚。**初回の USB 書き込み専用・全体が消える**） |"
+            echo "| \`*.sha256\` | | 上の各ファイルの sha256 |"
+            echo
+            echo "### 書き込みの手順（USB・esptool）"
+            echo
+            echo "1. \`sha256sum -c launcher-<機種>.bin.sha256\` で壊れていないことを確かめる。"
+            echo "2. 機器を書き込みモードにする（StopWatch: 電源ボタンを緑の LED が点滅するまで押す / CoreS3: リセットボタンの長押し）。"
+            echo "3. 既にランチャーの区画表が入っている機器の更新:"
+            echo "   - StopWatch: \`esptool --chip esp32s3 write_flash 0x20000 launcher-stopwatch.bin\`"
+            echo "   - CoreS3: \`esptool --chip esp32s3 write_flash 0x10000 launcher-cores3.bin\`"
+            echo "4. StopWatch を初めてランチャー入りにする: \`esptool --chip esp32s3 write_flash 0 launcher-stopwatch-factory-16MB.bin\`（区画表ごと書く。アプリは入らないので、後で入れる）。"
+            echo "5. CoreS3 を初めてランチャー入りにする: 区画表の作り直しとアプリの再配置が要る。\`tools/cores3_install.py\` と docs/design.md の 14 章を読む。"
+            echo
+            echo "**注意**: \`pio run -t upload\` は使わない（boot_app0 を nvs の位置へ書き、設定を壊す）。出荷時へ戻すには、事前に取った全体のバックアップを \`write_flash 0\` で書き戻す。"
+          } > notes.md
+          cat notes.md
+
+      - name: Publish Release
+        uses: softprops/action-gh-release@v2
+        with:
+          body_path: notes.md
+          files: |
+            dist/launcher-stopwatch.bin
+            dist/launcher-cores3.bin
+            dist/launcher-stopwatch-factory-16MB.bin
+            dist/*.sha256

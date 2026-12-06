@@ -1,0 +1,15 @@
+# StopWatch ランチャー入りの 16MB の区画表（設計: docs/design.md）。
+# 注意: ランチャーとアプリはこの表で作る。`pio run -t upload` は使わない（boot_app0 を 0xe000 へ書くため nvs を壊す）。
+# これは「出荷の最初の表」（v1 と同じ 4MB × 3 面）。v2 のランチャーは、最初の起動で自分でこの表を書き換える:
+#   入っているアプリを「中身＋余裕 25%」へ縮め、空の区画と storage を外して、0x2E0000〜0xFF0000 を自由な空きにする（src/ptable.h）。
+#   固定の区画（nvs・otadata・launcher・coredump）の位置は変わらない。storage（spiffs）は誰も使っていないのでアプリの領域に含める。
+# ランチャー 2.75MB（実測 2.45MB）。app は 64KB 境界。
+# Name,    Type, SubType, Offset,   Size
+nvs,       data, nvs,     0x9000,   0x10000
+otadata,   data, ota,     0x19000,  0x2000
+launcher,  app,  factory, 0x20000,  0x2C0000
+ota_0,     app,  ota_0,   0x2E0000, 0x400000
+ota_1,     app,  ota_1,   0x6E0000, 0x400000
+ota_2,     app,  ota_2,   0xAE0000, 0x400000
+storage,   data, spiffs,  0xEE0000, 0x110000
+coredump,  data, coredump,0xFF0000, 0x10000
