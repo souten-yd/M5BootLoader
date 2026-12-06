@@ -41,6 +41,10 @@ bool wifiConnect(const Cfg &c, uint32_t timeoutMs) {
   if (WiFi.status() == WL_CONNECTED) return true;
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);   // 大きな受信を安定させる。使い終わったら wifiOff
+  // 同じ名前の AP が複数あるとき（初期名の SSID・中継器・メッシュ）、既定の速いスキャンは最初に見つけた AP につなぎ、
+  // 弱い方を選ぶと鍵の交換が時間切れ（reason 15）になる（2026-12-06 StopWatch）。全チャンネルを調べて最も強い AP へ。
+  WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
+  WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
   WiFi.begin(c.ssid.c_str(), c.pass.c_str());
   uint32_t t0 = millis();
   while (WiFi.status() != WL_CONNECTED && millis() - t0 < timeoutMs) delay(50);
