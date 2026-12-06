@@ -1,4 +1,5 @@
 #include "ctl.h"
+#include "boardq.h"
 #include <HTTPClient.h>
 #include <WiFi.h>
 #ifndef LAUNCHER_NO_TLS
@@ -24,6 +25,8 @@ bool beginHttp(HTTPClient &http, const String &url) {
   return http.begin(plain, url);
 }
 String api(const Cfg &c, const String &path) { return c.url + "/api/v1/companion/device" + path; }
+// 自分の機種を付ける（ControlDeck は機種の bin があるアプリだけを返す。board を知らない古い ControlDeck は無視する）
+String withBoard(const String &url) { return String(boardq::withBoard(url.c_str(), boardq::kBoard).c_str()); }
 void authorize(HTTPClient &http, const Cfg &c) {
   http.addHeader("Authorization", "Bearer " + c.key);
   http.addHeader("User-Agent", String("ControlDeckLauncher/") + LAUNCHER_VERSION);
@@ -59,7 +62,7 @@ void wifiOff() {
 int fetchApps(const Cfg &c, std::vector<App> &out, String &error) {
   out.clear();
   HTTPClient http;
-  if (!beginHttp(http, api(c, "/apps"))) {
+  if (!beginHttp(http, withBoard(api(c, "/apps")))) {
     error = "住所が正しくありません";
     return -1;
   }
@@ -78,6 +81,7 @@ int fetchApps(const Cfg &c, std::vector<App> &out, String &error) {
     return -1;
   }
   for (JsonObject o : doc["apps"].as<JsonArray>()) {
+    if (!boardq::forBoard(o["board"] | "", boardq::kBoard)) continue;   // 別の機種の版は入れない（board なしは StopWatch 用）
     App a;
     a.id = String((const char *)(o["id"] | ""));
     a.name = String((const char *)(o["name"] | ""));
@@ -132,11 +136,11 @@ bool postDiag(const Cfg &c, const String &json) {
 
 String binUrl(const Cfg &c, const App &a) {
   const String &u = a.url;
-  if (u.startsWith("http://") || u.startsWith("https://")) return u;
-  if (u.startsWith("/api/")) return c.url + u;
-  if (u.startsWith("/companion/")) return c.url + "/api/v1" + u;
-  if (u.startsWith("/")) return c.url + u;
-  return api(c, "/apps/" + a.id + "/bin");
+  if (u.startsWith("http://") || u.startsWith("https://")) return withBoard(u);
+  if (u.startsWith("/api/")) return withBoard(c.url + u);
+  if (u.startsWith("/companion/")) return withBoard(c.url + "/api/v1" + u);
+  if (u.startsWith("/")) return withBoard(c.url + u);
+  return withBoard(api(c, "/apps/" + a.id + "/bin"));
 }
 
 int cmpVer(const String &a, const String &b) {

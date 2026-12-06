@@ -139,6 +139,7 @@ Launcher から**借りる考え方**: 区画の読み取り（アプリの有�
 - **今の `firmware.py` を一般化する**（再発明しない）。いまは `KIND = "m5-stopwatch"` の 1 本で、置き場は `data/companion/firmware/<kind>.bin`＋`.json`、上限 4MiB・下限 64KiB・版は `x.y.z`・古い版は拒否・管理者だけ・監査つき。ほぼそのまま `kind` を複数（`companion`・`chaoswatch`）にできる構造。
 - 口の追加:
   - `GET /companion/device/apps`（機器の鍵）→ `{apps:[{id, name, version, size, sha256, min_launcher, url}]}`。`url` は `/companion/device/apps/{id}/bin`（機器の鍵・監査 `companion.firmware.download` を流用）。
+  - 機種ごとの目録（2026-12-06）: ランチャーは自分の機種（`src/boardq.h` の `kBoard`＝`stopwatch`・`cores3`）を目録の要求と bin の取得に `?board=` で付ける。ControlDeck はその機種の bin があるアプリだけを返し、各項目に `board` を入れる。ランチャーは自分の機種と違う項目を捨てる（`board` の無い項目は StopWatch 用＝board を知らない古い ControlDeck の目録。CoreS3 では入れない）。試験は `test/test_boardq.cpp`。
   - 登録: 既存の `PUT /companion/firmware?version=` に `kind` を足す（互換: 省略は従来の `m5-stopwatch`）。
   - **GitHub Release の取り込み**: 管理者が「ChaosWatch の最新を取り込む」（`gh` 相当の取得はサーバー側。Release API の `digest` の sha256 と照合してから置く）。**時計は GitHub と直接話さない**（時計は LAN の ControlDeck だけ。TLS の証明書管理・リダイレクトを時計に持たせない）。
   - 今の `GET /device/status` の `firmware`（コンパニオン用）は、移行の間は残し、ランチャーが入ったあとはランチャーが `apps` を見る。
