@@ -73,25 +73,24 @@
 
 ### 4.3 素材（データ）の取り寄せ
 
-アプリ本体と別に、大きな素材（絵・音・声・ステージ）を置く。shim に口を 1 つ足す。
+アプリ本体と別に、大きな素材（絵・音・声・ステージ）を置く。**shim の共通の部品（`shim/launcher_assets.h`）が実装済み**（段 3 の一部）。利用者は何も設定しない。
 
 ```cpp
-// shim（launcher_shim.h）に足す口の案
-launcher::asset::Reader r;
-if (r.open("voice/0012.opus")) {        // アプリの素材のうちの 1 つ（パスはアプリの中で閉じる）
-  r.read(buf, n);  r.seek(pos);  r.size();
-}
-const uint8_t *p = launcher::asset::map("ui/atlas.rgb565", &len);  // 素材の区画にあれば、コピーせずに読む（mmap）
+launcher::assets::begin("myapp", builtinTable, n);          // 道の順は自動（ランチャーが起動の直前に NVS cdenv へ書いた環境で決まる）
+uint32_t sz; launcher::assets::size("voice/0012.opus", sz);
+launcher::assets::read("voice/0012.opus", off, buf, n);     // SD → ストリーミング → 本体の順に試し、失敗したら次の道へ
 ```
+
+環境（`cdenv`: `v`・`board`・`launcher`・`sd`・`net`・`id`・`abase`）の表と、古いランチャー・単体のときの落ち方は [app-guide.md](app-guide.md) 4.2。素材の区画の mmap（下の 2）は未実装で、入ったときは同じ口の裏側で使う（アプリは変えない）。
 
 探す順（どこにあるかをアプリは知らなくてよい）:
 1. **SD**（CoreS3）: `/apps/<id>/data/<path>`
-2. **素材の区画**（両機種・任意）: アプリの面のすぐ後ろに、ランチャーが `d_<id>` の区画を作って素材の包みを置く。`esp_partition_mmap` で写像すれば、コピーせずに直に読める（絵に向く）。アプリと一緒に入り、LRU で一緒に空ける。大きさは `app.json` の `data_size` で宣言する。
-3. **目録**（つながっているとき）: `GET /companion/device/apps/<id>/data/<path>` を Range で取る。取ったものは PSRAM の小さなキャッシュ（LRU）に置く。CoreS3 では SD にも書き残す。
+2. **素材の区画**（両機種・任意・**未実装**）: アプリの面のすぐ後ろに、ランチャーが `d_<id>` の区画を作って素材の包みを置く。`esp_partition_mmap` で写像すれば、コピーせずに直に読める（絵に向く）。アプリと一緒に入り、LRU で一緒に空ける。大きさは `app.json` の `data_size` で宣言する。
+3. **目録**（つながっているとき）: `GET <abase>`（= `<url>/api/v1/companion/device/apps/<id>/data/<path>`）を `Authorization: Bearer <機器の鍵>`・Range で取る。CoreS3 では「ファイル全体」を取れたとき SD にも書き残す（実装済み）。PSRAM のキャッシュ（LRU）はアプリ側。
 
-- **StopWatch は 2 と 3**、CoreS3 は 1〜3。アプリのコードは同じ。
+- **StopWatch は 2 と 3**、CoreS3 は 1〜3、どれも駄目なら本体（埋め込み）。アプリのコードは同じ。今の実装は 1 → 3 → 本体。
 - 素材の一覧（パス・大きさ・sha256）は目録の `data_manifest` で配る。取った素材は sha256 で確かめてから使う。
-- **ランチャー自身は素材を読まない**（最小の BIOS のまま）。読むのは shim（アプリの中で動く小さな部品）。
+- **ランチャー自身は素材を読まない**（最小の BIOS のまま）。ランチャーがするのは、起動の直前に環境（`cdenv`）を書くことだけ。読むのは shim（アプリの中で動く小さな部品）。
 
 ### 4.4 音の流し方
 - 音は Range で数十 KB ずつ取り、PSRAM のリングバッファに溜めて鳴らす。途切れの余裕は 1〜2 秒分。形式（Opus・MP3・ADPCM）はアプリが決める。CPU の重さと音質の兼ね合いは段 3 で測る。

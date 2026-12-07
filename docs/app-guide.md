@@ -21,14 +21,14 @@
    - **本体**: 像（firmware.bin）に埋め込む。最低限遊べる「基本の素材」。通信も SD も無くても動く。
    - **SD**: CoreS3 のマイクロ SD に置く。全部の素材をそろえた形。
    - **ストリーミング**: ControlDeck（LAN）から、要る分だけ HTTP で取り寄せる。SD の無い StopWatch の主な道。
-   
-   素材は 1 つの口（`AssetSource`）を通して読む。アプリの本体のコードは、素材がどこから来たかを知らなくてよい。**どの道でも取れないときは基本の素材に落ちて、止まらずに動き続ける。**
-3. **ランチャーの shim を入れる**（`shim/launcher_shim.h`）。`setup()` の最初で `launcher::begin("<id>", 版)`、30 秒ほど動いたら `launcher::confirm()`、戻る操作は `launcher::back()`。
+
+   **どの道を使うかは自動で決まる。利用者は何も設定しない。** ランチャーが起動の直前に「今の環境」（SD が読めたか・通信できる設定か）をアプリへ渡し、shim の共通の部品（`shim/launcher_assets.h`）が、SD → ストリーミング → 本体の順に試す。アプリは `launcher::assets::begin(...)` と `launcher::assets::read(...)` を呼ぶだけで、素材がどこから来たかを知らなくてよい。**どの道でも取れないときは本体（基本の素材）に落ちて、止まらずに動き続ける。**
+3. **ランチャーの shim を入れる**（`shim/` の `launcher_shim.h`・`launcher_assets.h` と、それが読む `launcher_env.h`・`launcher_chain.h`・`launcher_plan.h` を全部アプリへ写す）。`setup()` の最初で `launcher::begin("<id>", 版)`、30 秒ほど動いたら `launcher::confirm()`、戻る操作は `launcher::back()`。
 4. **自分の OTA（`Update`）を持たない。** 更新はランチャー（目録・SD）が行う。
 5. **`pio run -t upload` は使わない。** 実機へ書く前に [rules.md](rules.md) を読む。
 6. **大きさ**: 像は 64KB 以上 4MB 以下（ControlDeck の目録の上限）。それより大きい素材は、本体に埋め込まず SD かストリーミングへ回す。
 7. **id**: 小文字・数字・`-`・`_` だけで、12 文字まで（台帳のキー `O_<id>` が 15 文字に収まるため）。版は `x.y.z`。
-8. Wi-Fi・ControlDeck の住所・鍵はランチャーの設定（NVS）を**読むだけ**にする。アプリが書き換えたり、ログに出したりしない（4.4）。
+8. Wi-Fi・ControlDeck の住所・鍵はランチャーの設定（NVS の `cdwifi`・`cdctl`）を**読むだけ**にする（shim の部品がそうしている）。アプリが書き換えたり、ログに出したりしない（4.4）。
 
 ## 2. 機種の違い
 
@@ -115,7 +115,11 @@ constexpr bool kHasKeys = false; constexpr bool kHasSd = true;
 #include <M5Unified.h>
 #if APP_LAUNCHER
 #include "launcher_shim.h"     // このリポジトリの shim/ から写す（目印を volatile で読む版）
+#include "launcher_assets.h"   // 素材の共通の部品（launcher_env.h・launcher_chain.h・launcher_plan.h も同じ所へ写す）
 #endif
+
+static const uint8_t kLogo[] = { /* 基本の素材（本体に埋め込む） */ };
+static const launcher::assets::Builtin kBuiltin[] = {{"logo.bin", kLogo, sizeof(kLogo)}};
 
 void setup() {
 #if APP_LAUNCHER
@@ -123,7 +127,9 @@ void setup() {
 #endif
   auto cfg = M5.config();
   M5.begin(cfg);
-  assets::begin();                          // 4 章: 本体 → SD → ストリーミングの順に使える道を調べる
+  launcher::assets::begin("myapp", kBuiltin, sizeof(kBuiltin) / sizeof(kBuiltin[0]));   // 道の順は自動（4 章）
+  uint32_t n;
+  if (launcher::assets::size("logo.bin", n)) { /* バッファを n で用意して */ launcher::assets::read("logo.bin", 0, buf, n); }
 }
 
 void loop() {
@@ -135,49 +141,57 @@ void loop() {
 }
 ```
 
+ビルドの通る最小の例は `examples/assets_demo/main.cpp`（このリポジトリで `pio run -e assets_demo_stopwatch` / `-e assets_demo_cores3`。実機には書かない）。
+
 ## 4. 素材を届ける 3 つの方法
 
 ### 4.1 考え方
 - 素材の正本は、アプリのリポジトリの `assets/` 1 か所に置く。3 つの道へは、そこから道具で作る（手で写さない）。
-- 素材の一覧（**manifest**）を 1 つ作り、3 つの道で共有する。中身はパス・大きさ・照合の値（sha256 か CRC32）。アプリは manifest を見て、取ったものを照合してから使う。
-- アプリは `AssetSource` を通して読み、PSRAM のキャッシュ（LRU）に置く。
+- 素材の一覧（**manifest**）を 1 つ作り、3 つの道で共有する。中身はパス・大きさ・照合の値（sha256 か CRC32）。**照合はアプリが manifest で行う**（共通の部品が確かめるのは大きさだけ）。
+- 道の選択・Wi-Fi への接続・失敗したときの次の道への落ち方は、shim の共通の部品が行う。アプリは PSRAM のキャッシュ（LRU）を持ってよい（ChaosHead の `AssetCache.h`）。
 
-```cpp
-struct AssetSource {                    // 3 つの道に共通の口（ChaosHead の runtime/AssetCache.h と同じ形）
-  virtual bool read(const AssetRecord &r, void *out, size_t n) = 0;   // r = manifest の 1 行（パス・大きさ・照合の値）
-  virtual ~AssetSource() = default;
-};
-```
+### 4.2 自動で決まる仕組み（利用者は何も設定しない）
 
-### 4.2 探す順と、道ごとの置き方
+**ランチャーが渡す環境（NVS `cdenv`）。** アプリを起動する直前（自動起動・一覧から・前の版からの起動のどれでも）に、ランチャーが書く。値が変わったときだけ書く。
 
-| 順 | 道 | 置き方 | 使える機種 | 今使えるか |
-|---|---|---|---|---|
-| 1 | **SD** | `/apps/<id>/data/<パス>`（manifest は `/apps/<id>/data/manifest.bin`） | CoreS3 | 使える |
-| 2 | **本体（取り寄せた素材を残す）** | アプリの面の後ろの素材の区画 `d_<id>`。mmap で直に読む | 両方 | **未実装**（ランチャー側。streaming.md 4.3・段 3） |
-| 3 | **ストリーミング** | `<ControlDeck>/api/v1/companion/device/apps/<id>/data/<パス>`（機器の鍵で取る。予定）。それまでは LAN の静的なサーバー `http://<PC>:<port>/<id>/<パス>` | 両方（Wi-Fi） | アプリ側で作れる（ControlDeck の口は予定） |
-| 4 | **本体（埋め込み）** | 像の中の定数の配列（基本の素材） | 両方 | 使える |
+| キー | 型 | 中身 |
+|---|---|---|
+| `v` | u8 | 形式の版（今は 1） |
+| `board` | 文字列 | `"stopwatch"` / `"cores3"` |
+| `launcher` | 文字列 | ランチャーの版 |
+| `sd` | u8 0/1 | 起動の時点で SD が読めたか（SD の無い機種は 0） |
+| `net` | u8 0/1 | Wi-Fi・ControlDeck の url・key がそろっているか（つながるかは試さない。起動を遅くしない） |
+| `id` | 文字列 | 起動するアプリの id |
+| `abase` | 文字列 | 素材の取り寄せ先 `<url>/api/v1/companion/device/apps/<id>/data`（`net` が 0 なら空） |
 
-- 4 は必ず用意する（どの道も使えないときに落ちる先）。基本の素材は小さく保つ（像は 4MB まで）。
-- CoreS3 は 1 → 3 → 4、StopWatch は 3 → 4。2 が入ったら、StopWatch は 2 → 3 → 4 になり、一度取った素材は通信が無くても使える。
-- ストリーミングで取ったものを CoreS3 は SD に書き残してよい（次からは 1 で読める）。
+鍵・パスワードは `cdenv` に写さない。Wi-Fi・url・key は NVS の `cdwifi`・`cdctl` を読む（書かない・ログに出さない）。
+
+**道の順**（`shim/launcher_plan.h` の `launcher::plan(boardHasSd, sd, net)`・host 試験あり）:
+1. **SD**: `sd` が 1 のときだけ（CoreS3）。`/apps/<id>/data/<パス>`
+2. **ストリーミング**: `net` が 1 のとき。`<abase>/<パス>`（`Authorization: Bearer <機器の鍵>`・Range で部分読みもできる）
+3. **本体（埋め込み）**: アプリが `begin` で渡した表。**必ず最後**。基本の素材は小さく保つ（像は 4MB まで）。
+
+StopWatch は 2 → 3。途中の道が失敗したら（SD を抜いた・Wi-Fi が切れた・サーバーが無い）次の道へ進み、止まらない。CoreS3 では、ストリーミングで取れた「ファイル全体」を SD へ書き残す（`begin` の `sdWriteback`・既定は入。次からは SD から読める。一時名へ書いて改名するので、欠けたファイルは残らない。部分読みは残さない）。
+
+**古いランチャー・USB で単体に書いたアプリのとき**（`cdenv` が無い）: 部品は `fromLauncher=false` として、機種が CoreS3 なら自分で SD を試し、`cdwifi`・`cdctl` がそろっていればストリーミングも試し、最後に本体へ落ちる。つまり同じコードのまま動く。
+
+**将来**（ランチャー側・未実装。streaming.md 4.3 段 3）: アプリの面の後ろの素材の区画 `d_<id>`（mmap）が入ったら、StopWatch は区画 → ストリーミング → 本体になる。アプリのコードは変えない。
 
 ### 4.3 SD を読むときの注意（CoreS3）
-- SD は画面と同じ SPI（SCK 36・MISO 35・MOSI 37・CS 4。MISO の 35 は画面の D/C と兼用）。SD を触る前に画面の転送を終わらせる（`M5.Display.waitDMA(); M5.Display.endWrite();`）。ChaosHead の `CardLease` が手本。
+共通の部品が守っている決まりだが、自分で SD を触るアプリ（ChaosHead の `CardLease` など）も同じにする。
+- SD は画面と同じ SPI（SCK 36・MISO 35・MOSI 37・CS 4。MISO の 35 は画面の D/C と兼用）。SD を触る前に画面の転送を終わらせる（`M5.Display.waitDMA(); M5.Display.endWrite();`）。
 - `SPI.begin(36,35,37,4)` と `SD.begin(4, SPI, 20000000)` は 1 度だけ。`SPI.end()` は呼ばない（画面ごと止まった実例がある）。
 - 読むのはメインのタスクから、描画の合間に。大きな素材は先読みしておき、フレームの途中で SD を待たない。
 
 ### 4.4 ストリーミングの注意
-- Wi-Fi はランチャーの設定を読むだけ: NVS の `cdwifi`（`ssid`・`pass`）と `cdctl`（`url`・`key`）。ControlDeck へは `Authorization: Bearer <key>` を付ける（ランチャーの `src/ctl.cpp` と同じ）。値はログに出さない。
-- 機器が話す相手は ControlDeck（または LAN のサーバー）だけ。GitHub や NAS へは直に取りに行かない（ControlDeck が取り込んで配る）。
+- 部品は Wi-Fi への接続を、ストリーミングが要る最初の読み出しで行う（10 秒で時間切れ。失敗したら 30 秒は試さない）。機器が話す相手は ControlDeck（または LAN のサーバー）だけ。GitHub や NAS へは直に取りに行かない（ControlDeck が取り込んで配る）。
 - **場面の前にまとめて取る**（読み込み画面）。遊んでいる最中に通信を待たない。取れなかった素材は基本の素材で代える。
 - 音は少しずつ取りながら鳴らすか、1 曲ずつ PSRAM に置く。PSRAM の残りを見て大きさを決める。
-- 取った素材は manifest の大きさ・照合の値と合ったときだけ使う。
+- 取った素材は manifest の大きさ・照合の値と合ったときだけ使う（アプリの仕事）。
 
-### 4.5 手本: ChaosHead
-- `runtime/AssetCache.h`: `AssetSource` と PSRAM 4MB の LRU のキャッシュ。
-- `ChaosHead/Storage.h`: SD の道（manifest.bin・照合・SD が無ければ基本の絵）。置き場は古い形の `/ChaosHead/`。新しいアプリは 4.2 の `/apps/<id>/data/` にそろえる。
-- StopWatch 版の HTTP の道（`HttpAssetSource`）は 2026-12-07 からブランチ `feat/stopwatch` で作っている。確かめ終わったら、共通の部品としてこのリポジトリの `shim/` へ移す予定（移したらこの節を書き換える）。
+### 4.5 手本
+- `shim/launcher_assets.h` が `Source`（`SdSource`・`HttpSource`・`BuiltinSource`）と `Chain` の実装。`Source`・`Chain` は `launcher_chain.h`（Arduino に依らず host 試験される）。
+- ChaosHead の `runtime/AssetCache.h`: PSRAM 4MB の LRU のキャッシュ。`ChaosHead/Storage.h`: 従来の SD の道（置き場は古い形の `/ChaosHead/`。新しいアプリは `/apps/<id>/data/` にそろえる）。StopWatch 版の HTTP の道（`HttpAssetSource`）はブランチ `feat/stopwatch`。共通の部品へ置き換えていく。
 
 ## 5. 作ったアプリを入れる方法
 
@@ -193,7 +207,7 @@ struct AssetSource {                    // 3 つの道に共通の口（ChaosHea
 
 - [ ] `pio run -e cores3-launcher` と `pio run -e stopwatch-launcher` が両方とも通る。像は 4MB 以下。
 - [ ] `grep -ac "CDLAUNCHER-SHIM:1" firmware.bin` が両方の像で 1 以上。
-- [ ] 素材の 3 つの道（本体・SD・ストリーミング）をそれぞれ確かめた。**どの道も無い状態**（SD 無し・Wi-Fi 無し）でも起動して遊べる。
+- [ ] 素材の 3 つの道（本体・SD・ストリーミング）をそれぞれ確かめた（`[assets]` のログの `sd=`・`net=` と `lastRoute()`）。**どの道も無い状態**（SD 無し・Wi-Fi 無し）でも起動して遊べる。
 - [ ] 両機種の実機で、起動 → 遊ぶ → 戻る（`launcher::back()` とリセット）→ ランチャーの `slots` に版が出る、まで確かめた（rules.md 5 章）。
 - [ ] 鍵・Wi-Fi のパスワードがコード・ログ・コミットに無い。
 - [ ] README に、両機種の操作の割り当てと、素材の置き方を書いた。

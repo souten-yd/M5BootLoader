@@ -60,6 +60,7 @@ struct Slot {
 std::vector<Slot> slots;
 std::vector<sdcat::App> sdApps;   // マイクロ SD の /apps にあるアプリ（SD が無ければ空）。CoreS3 だけ
 Cfg cfg;
+bool sdPresent = false;   // 直近の読み取りでカードが読めたか（CoreS3。bootSlot が cdenv の sd に使う）
 std::vector<ctl::App> catalog;
 bool catalogLoaded = false;
 String notice, noticeErr;    // 操作の早見の 1 行目に出す 1 行（noticeErr が空でなければ赤）
@@ -377,6 +378,9 @@ String nameOfId(const String &id) {
   if (slots[i].valid) setAct(slots[i].id, slots[i].off);
   ledger::noteBoot(slots[i].off);
   ledger::touch(slots[i].off);
+  // 起動するアプリへ今の環境を渡す（cdenv）。自動起動・一覧から・前の版からの起動はすべてこの関数を通る
+  envstore::publish(board::kHasSd ? "cores3" : "stopwatch", LAUNCHER_VERSION, board::kHasSd && sdPresent, cfg.ready(),
+                    slots[i].valid ? slots[i].id : String(""), cfg.url);
   esp_ota_set_boot_partition(slots[i].part);   // その時点の表から決める（番号に依らない）
   esp_restart();
   for (;;) {}
@@ -1303,7 +1307,6 @@ void maybeMigrate() {
 void serialPoll();
 
 // マイクロ SD の /apps を読み直す（CoreS3。SD が無ければ空 = SD の行は出ない）。アプリの一覧を開くたびに呼ぶ
-bool sdPresent = false;   // 直近の読み取りでカードが読めたか
 void rescanSd() {
 #if defined(BOARD_CORES3)
   sdPresent = sdstore::scan(sdApps);
