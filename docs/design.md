@@ -460,4 +460,4 @@ StopWatch は Wi-Fi 転送・USB ストレージを持っていなかったの�
 
 ## 17. 目録からの「その場で起動」と素材の取り寄せ（計画・2026-12-07）
 
-StopWatch と CoreS3 で共通の「正本（目録・SD）と面（キャッシュ）」の形、目録からその場で起動する流れ、素材を取り寄せる shim の口は [streaming.md](streaming.md) に書いた。
+StopWatch と CoreS3 で共通の「正本（目録・SD）と面（キャッシュ）」の形、目録からその場で起動する流れ、素材を取り寄せる shim の口は [streaming.md](streaming.md) に書いた。ランチャーは `bootSlot()` で起動の直前に NVS `cdenv`（環境）を書く（`store.h` の `envstore::publish`。app-guide.md 4.2）。

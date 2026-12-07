@@ -13,7 +13,8 @@
 
 - **アプリ・ゲームは StopWatch と CoreS3 の両方を同時並行で作る。** 1 つのソースから env で両機種を作り、機種の違いは `Board.h` の 1 か所に集める（2026-12-07 利用者の決定）。
 - **素材を届ける 3 つの方法を、最初から用意する**: 本体（像に埋め込む基本の素材）・SD（CoreS3）・ストリーミング（ControlDeck／LAN から HTTP）。どれも使えないときは基本の素材で動き続ける（2026-12-07 利用者の決定）。
-- アプリには `shim/launcher_shim.h` を入れる。自分の OTA を持たない。
+- **どの道を使うかは自動（利用者は設定しない）。** ランチャーが起動の直前に環境を NVS `cdenv`（`v`・`board`・`launcher`・`sd`・`net`・`id`・`abase`。鍵は写さない）へ書き、アプリは shim の `launcher::assets::begin(id, 表, 数)` と `launcher::assets::read(...)` を呼ぶだけ。道の順は SD → ストリーミング → 本体（`shim/launcher_plan.h`）。`cdenv` が無い（古いランチャー・単体）ときは、部品が自分で SD と `cdwifi`・`cdctl` を調べて同じ順に落ちる。詳しくは app-guide.md 4.2。
+- アプリには `shim/` の `launcher_shim.h`（と素材を使うなら `launcher_assets.h` ほか 3 本）を入れる。自分の OTA を持たない。
 - 機器へ書く前に、機器（MAC）・`fuser`・区画表を確かめる。`pio run -t upload` は使わない。nvs は動かさない。区画表を変える前に、全体のバックアップを取る。
 - 決まりや作り方が変わったら、app-guide.md とこのファイルを同じ PR で直す（読む人がいつも最新を読めるように）。
 - 結論・報告・PR 本文・Release ノートは日本語で書く。
