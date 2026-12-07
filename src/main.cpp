@@ -6,6 +6,7 @@
 #include <M5Unified.h>
 #include <Preferences.h>
 #include <WiFi.h>
+#include <esp_heap_caps.h>
 #include <esp_ota_ops.h>
 #include <esp_partition.h>
 #include <esp_sntp.h>
@@ -490,6 +491,21 @@ void pushScreen() {
   sdlock::Guard g;
   cv.pushSprite(0, 0);
 }
+// 画面の一部（帯）だけを送る。送る量が 1 コマの時間を決めるので、変わった所だけにする
+// （StopWatch のパネルは偶数の位置・幅でしか受け取らないが、M5GFX のフレームバッファが偶数へ広げて送る）
+void pushRect(int x, int y, int w, int h) {
+  if (x < 0) { w += x; x = 0; }
+  if (y < 0) { h += y; y = 0; }
+  x &= ~1; y &= ~1;
+  w = (w + 2) & ~1; h = (h + 2) & ~1;
+  if (x + w > B.w) w = B.w - x;
+  if (y + h > B.h) h = B.h - y;
+  if (w <= 0 || h <= 0) return;
+  sdlock::Guard g;
+  M5.Display.setClipRect(x, y, w, h);
+  cv.pushSprite(0, 0);
+  M5.Display.clearClipRect();
+}
 std::string S(const String &s) { return std::string(s.c_str()); }
 String tf(const char *fmt, ...) {   // 文言の表（strings.h）の %s・%d を埋める
   char b[256];
@@ -537,8 +553,15 @@ draw::Status status() {
 
 const draw::Caps kCaps = {board::kHasButtons, board::kHasBar, board::kHasPinnedRow};
 
-void compose() {   // スプライトへ描く（転送はしない）
+bool fullNext = false;   // 次の描画は必ず全部（知らせを消した直後など、部分だけでは古い表示が残るとき）
+void pushDirty(const draw::Dirty &d) {
+  if (d.full) { pushScreen(); return; }
+  for (int i = 0; i < d.n; i++) pushRect(d.r[i].x, d.r[i].y, d.r[i].w, d.r[i].h);
+}
+void compose() {   // スプライトへ全部描く（転送はしない）
   draw::Status st = status();
+  fullNext = false;
+  draw::shown() = draw::kShownNone;   // ホームも必ず全部描く
   switch (view.kind) {
     case draw::Kind::Clock: curCells = draw::clock(cv, B, kCaps, view, nav, st); break;
     case draw::Kind::Home:
@@ -552,11 +575,43 @@ void render() {
   compose();
   pushScreen();
 }
+// ホームの一部だけを描いて送る（parts は draw::Part の組）。滑りの途中・分の変わり目・押した手応えに使う
+void renderHome(unsigned parts, int onlyItem = -1) {
+  if (view.kind != draw::Kind::Home || fullNext || draw::shown() != (B.round ? draw::kShownCarousel : draw::kShownGrid)) { render(); return; }
+  draw::Status st = status();
+  if (B.round) {
+    homeIcons = draw::homeCarousel(cv, B, view, home, st, parts);
+    if (parts & draw::kTop) pushRect(0, 0, B.w, draw::kCarTopH);
+    if ((parts & draw::kIcons) && (parts & draw::kLabel)) pushRect(0, draw::kCarIconsY0, B.w, draw::kCarLabelY1 - draw::kCarIconsY0);
+    else if (parts & draw::kIcons) pushRect(0, draw::kCarIconsY0, B.w, draw::kCarIconsY1 - draw::kCarIconsY0);
+    else if (parts & draw::kLabel) pushRect(0, draw::kCarLabelY0, B.w, draw::kCarLabelY1 - draw::kCarLabelY0);
+    if (parts & draw::kLegend) pushRect(0, draw::kCarLegendY0, B.w, draw::kCarLegendY1 - draw::kCarLegendY0);
+    return;
+  }
+  homeCells = draw::homeGrid(cv, B, view, home, st, parts, onlyItem);
+  if (onlyItem >= 0) {
+    for (auto &c : homeCells)
+      if (c.item == onlyItem) pushRect(c.r.x, c.r.y, c.r.w, c.r.h);
+  } else if (parts == draw::kTop) {
+    pushRect(0, 0, B.w, ui::kGridTop);
+  } else {
+    pushScreen();
+  }
+}
+// 一覧・時計で選択が動いただけのとき: 変わった 2 行だけ描いて送る。一覧が送られた（top が動いた）ときは全部描く
+void renderMove(int oldFocus, int oldTop) {
+  bool listShown = draw::shown() == draw::kShownList || draw::shown() == draw::kShownClock;
+  if (view.kind == draw::Kind::Home || nav.top != oldTop || curCells.empty() || fullNext || !listShown) { render(); return; }
+  if (nav.focus == oldFocus) return;
+  int y0 = 0, y1 = 0;
+  draw::rowsOnly(cv, B, view, curCells, nav.focus, oldFocus, nav.focus, y0, y1);
+  if (y1 > y0) pushRect(0, y0, B.w, y1 - y0);
+  else render();
+}
 
 // 長い処理の途中経過（描画だけ。入力は受けない）
 void showProgress(const String &title, const String &line, float frac = -1) {
-  draw::progress(cv, B, S(title), S(line), frac);
-  pushScreen();
+  pushDirty(draw::progress(cv, B, S(title), S(line), frac));
 }
 void progressCb(float f) {
   static int lastPct = -1;
@@ -1269,7 +1324,7 @@ void homeMove(int dir) {   // カルーセルの選択を動かす（滑る動�
   home.shift = animFrom;
   animT0 = millis();
   animating = animFrom != 0;
-  render();
+  renderHome(draw::kIcons | draw::kLabel);   // 名前と状態は先に切り替える。この後のコマはアイコンの帯だけ
 }
 void homePage(int dir) {
   int pages = ui::gridPages((int)view.tiles.size());
@@ -1307,7 +1362,7 @@ void homeInput(const ui::Input &in) {
       int k = ui::gridHit(homeCells, in.x, in.y);
       if (k >= 0) {
         home.pressed = homeCells[k].item;   // 押した手応えを 1 コマ見せてから開く
-        render();
+        renderHome(0, home.pressed);
         delay(60);
         home.pressed = -1;
         homeOpen(homeCells[k].item);
@@ -1323,11 +1378,11 @@ void homeInput(const ui::Input &in) {
 void handleInput(const ui::Input &in) {
   using ui::Action;
   if (in.a == Action::None) return;
-  if (in.a != Action::Scroll && (notice.length() || noticeErr.length())) setNotice("");
+  if (in.a != Action::Scroll && (notice.length() || noticeErr.length())) { setNotice(""); fullNext = true; }
   if (view.kind == draw::Kind::Home) { homeInput(in); return; }
   switch (in.a) {
-    case Action::Next: nav.move(+1, enabledVec()); render(); break;
-    case Action::Prev: nav.move(-1, enabledVec()); render(); break;
+    case Action::Next: { int f = nav.focus, t = nav.top; nav.move(+1, enabledVec()); renderMove(f, t); break; }
+    case Action::Prev: { int f = nav.focus, t = nav.top; nav.move(-1, enabledVec()); renderMove(f, t); break; }
     case Action::Select: activateItem(nav.focus); break;
     case Action::Back: doBack(); break;
     case Action::Scroll: if (in.rows) { nav.scroll(in.rows); render(); } break;
@@ -1426,14 +1481,96 @@ void serialCommand(String line) {
   } else if (line == "diag") {
     Serial.println(buildDiag());
   } else if (line == "perf") {
-    // 今の画面を 10 回描いて、スプライトへ描く時間（compose）と画面へ送る時間（push）を出す（画面の変更の前後を比べる）
+    // 今の画面を 10 回描いて、スプライトへ描く時間（compose）と画面へ送る時間（push）を出す（画面の変更の前後を比べる）。
+    // 1 行目は画面を全部描き直すコマ。続く行は内訳と、部分だけ描き直すコマ（ホームの滑りの途中など。操作の途中はこちらが 1 コマの時間）
+    auto avg = [](uint32_t a, uint32_t b, int n) { return (unsigned)((b - a) / n); };
+    compose();   // 作り置き（font・アイコン）を温める
+    fastfont::Stats f0 = fastfont::stats();
+    draw::TileStats ts0 = draw::tileStats();
     uint32_t t0 = micros();
     for (int i = 0; i < 10; i++) compose();
     uint32_t t1 = micros();
     for (int i = 0; i < 10; i++) pushScreen();
     uint32_t t2 = micros();
-    Serial.printf("perf screen=%d compose_us=%u push_us=%u frame_us=%u cpu_mhz=%u\n", (int)screen, (unsigned)((t1 - t0) / 10), (unsigned)((t2 - t1) / 10),
-                  (unsigned)((t2 - t0) / 10), (unsigned)getCpuFrequencyMhz());
+    fastfont::Stats f1 = fastfont::stats();
+    draw::TileStats ts1 = draw::tileStats();
+    Serial.printf("perf screen=%d compose_us=%u push_us=%u frame_us=%u cpu_mhz=%u\n", (int)screen, avg(t0, t1, 10), avg(t1, t2, 10), avg(t0, t2, 10),
+                  (unsigned)getCpuFrequencyMhz());
+    // 内訳: 画面全体の塗りつぶしだけ／アイコンを作り置きから写すだけ／アイコンを毎回描く（作り置きなし）／文字（font を RAM から・flash から）
+    uint32_t a0 = micros();
+    for (int i = 0; i < 10; i++) cv.fillScreen(draw::kBg);
+    uint32_t a1 = micros();
+    unsigned cached = 0, direct = 0;
+    int nt = min((int)view.tiles.size(), 6), sz = B.round ? 128 : 56;
+    if (nt > 0) {
+      for (int i = 0; i < nt; i++) draw::tileFast(cv, B.w / 2, B.h / 2, sz, view.tiles[i], B.round, sz, 0);
+      uint32_t b0 = micros();
+      for (int i = 0; i < nt; i++) draw::tileFast(cv, B.w / 2, B.h / 2, sz, view.tiles[i], B.round, sz, 0);
+      uint32_t b1 = micros();
+      for (int i = 0; i < nt; i++) draw::tile(cv, B.w / 2, B.h / 2, sz, view.tiles[i], B.round);
+      uint32_t b2 = micros();
+      cached = avg(b0, b1, nt);
+      direct = avg(b1, b2, nt);
+    }
+    const char *sample = tx::kPgKeepPower;
+    draw::text(cv, draw::f16(), draw::kFg, sample, 4, 4, lgfx::top_left);
+    uint32_t c0 = micros();
+    for (int i = 0; i < 10; i++) { cv.fillRect(0, 0, 8, 8, draw::kBg); draw::text(cv, draw::f16(), draw::kFg, sample, 4, 4, lgfx::top_left); }
+    uint32_t c1 = micros();
+    for (int i = 0; i < 10; i++) { cv.fillScreen(draw::kBg); draw::text(cv, &fonts::lgfxJapanGothicP_16, draw::kFg, sample, 4, 4, lgfx::top_left); }
+    uint32_t c2 = micros();
+    unsigned fillUs = avg(a0, a1, 10), flashUs = avg(c1, c2, 10);
+    Serial.printf("perf parts fill_us=%u icon_cached_us=%u icon_direct_us=%u text_ram_us=%u text_flash_after_fill_us=%u\n", fillUs, cached, direct, avg(c0, c1, 10),
+                  flashUs > fillUs ? flashUs - fillUs : 0);
+    Serial.printf("perf work chars=%u font_walks=%u icon_renders=%u font_glyphs=%u font_ram=%u font_fallbacks=%u icons_cached=%u heap_internal=%u\n",
+                  (unsigned)(f1.lookups - f0.lookups) / 10, (unsigned)(f1.walks - f0.walks), (unsigned)(ts1.renders - ts0.renders), (unsigned)f1.glyphs, (unsigned)f1.ramBytes,
+                  (unsigned)f1.fallbacks, (unsigned)draw::tileCache().size(), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    compose();
+    if (view.kind == draw::Kind::Home) {   // 部分だけ描き直すコマ
+      draw::Status st = status();
+      if (B.round) {
+        float keep = home.shift;
+        while (draw::warmCarousel(view.tiles, home.focus)) {}
+        uint32_t s0 = micros();
+        for (int i = 0; i < 10; i++) { home.shift = (i & 1) ? 0.35f : 0.6f; draw::homeCarousel(cv, B, view, home, st, draw::kIcons); }
+        uint32_t s1 = micros();
+        for (int i = 0; i < 10; i++) pushRect(0, draw::kCarIconsY0, B.w, draw::kCarIconsY1 - draw::kCarIconsY0);
+        uint32_t s2 = micros();
+        Serial.printf("perf slide compose_us=%u push_us=%u frame_us=%u\n", avg(s0, s1, 10), avg(s1, s2, 10), avg(s0, s2, 10));
+        home.shift = keep;
+      } else if (!view.tiles.empty()) {
+        uint32_t s0 = micros();
+        for (int i = 0; i < 10; i++) { home.pressed = (i & 1) ? -1 : 0; draw::homeGrid(cv, B, view, home, st, 0, 0); }
+        uint32_t s1 = micros();
+        for (int i = 0; i < 10; i++) pushRect(homeCells[0].r.x, homeCells[0].r.y, homeCells[0].r.w, homeCells[0].r.h);
+        uint32_t s2 = micros();
+        home.pressed = -1;
+        Serial.printf("perf press compose_us=%u push_us=%u frame_us=%u\n", avg(s0, s1, 10), avg(s1, s2, 10), avg(s0, s2, 10));
+      }
+      uint32_t m0 = micros();
+      for (int i = 0; i < 10; i++) { if (B.round) draw::homeCarousel(cv, B, view, home, st, draw::kTop); else draw::homeGrid(cv, B, view, home, st, draw::kTop); }
+      uint32_t m1 = micros();
+      for (int i = 0; i < 10; i++) pushRect(0, 0, B.w, B.round ? draw::kCarTopH : ui::kGridTop);
+      uint32_t m2 = micros();
+      Serial.printf("perf minute compose_us=%u push_us=%u frame_us=%u\n", avg(m0, m1, 10), avg(m1, m2, 10), avg(m0, m2, 10));
+    } else if (curCells.size() >= 2) {   // 一覧・時計: 選択が動いたコマ（2 行だけ）
+      int y0 = 0, y1 = 0, fa = curCells[0].item, fb = curCells[1].item;
+      uint32_t s0 = micros();
+      for (int i = 0; i < 10; i++) draw::rowsOnly(cv, B, view, curCells, (i & 1) ? fa : fb, fa, fb, y0, y1);
+      uint32_t s1 = micros();
+      for (int i = 0; i < 10; i++) pushRect(0, y0, B.w, y1 - y0);
+      uint32_t s2 = micros();
+      Serial.printf("perf move compose_us=%u push_us=%u frame_us=%u\n", avg(s0, s1, 10), avg(s1, s2, 10), avg(s0, s2, 10));
+    }
+    {   // 進み具合（インストール中の 1 回の更新）。輪（棒）の伸びた分と数字だけ
+      draw::shown() = draw::kShownNone;
+      draw::progress(cv, B, tx::kPgInstall, tx::kPgKeepPower, 0);
+      uint32_t s0 = micros();
+      for (int i = 1; i <= 10; i++) pushDirty(draw::progress(cv, B, tx::kPgInstall, tx::kPgKeepPower, i * 0.02f));
+      uint32_t s1 = micros();
+      Serial.printf("perf progress frame_us=%u\n", avg(s0, s1, 10));
+    }
+    render();   // 元の画面へ戻す
   } else if (line.startsWith("erase ")) {
     int i = line.substring(6).toInt();
     if (i < 0 || i >= (int)slots.size()) { Serial.println("bad slot"); return; }
@@ -1511,12 +1648,13 @@ bool splashStay(int slot) {
   // USB から 1 行でも届いたらランチャーに留まる（読むのは後の serialPoll。ここでは消さない）
   const uint32_t waitMs = esp_reset_reason() == ESP_RST_USB ? AUTO_SPLASH_USB_MS : AUTO_SPLASH_MS;
   M5.update();
+  draw::shown() = draw::kShownNone;
   while (millis() - t0 < waitMs) {
     M5.update();
     if ((board::kHasButtons && (M5.BtnA.wasPressed() || M5.BtnB.wasPressed())) || M5.Touch.getDetail().wasPressed()) return true;
     if (Serial.available()) return true;
-    draw::splash(cv, B, t, (float)(millis() - t0) / waitMs, board::kHasButtons);
-    pushScreen();
+    // 最初のコマだけ全部描いて送る。後は輪（棒）が伸びた分だけ描き、輪の帯を送る
+    pushDirty(draw::splash(cv, B, t, (float)(millis() - t0) / waitMs, board::kHasButtons));
     delay(20);
   }
   return false;
@@ -1634,7 +1772,15 @@ void loop() {
   static int shownPressed = -1;
   if (awake && reader.pressedBtn != shownPressed) {   // 帯のボタンを押している間は色を変える
     shownPressed = reader.pressedBtn;
-    if (in.a == ui::Action::None || (in.a != ui::Action::Next && in.a != ui::Action::Prev)) render();
+    if (in.a == ui::Action::None || (in.a != ui::Action::Next && in.a != ui::Action::Prev)) {
+      if (draw::shown() == draw::kShownList && reader.barOn && !fullNext && B.barH > 0) {   // 帯だけ描き直して送る
+        cv.fillRect(0, B.h - B.barH, B.w, B.barH, draw::kBg);
+        draw::bar(cv, B, status());
+        pushRect(0, B.h - B.barH, B.w, B.barH);
+      } else {
+        render();
+      }
+    }
   }
 #endif
   if (awake) {
@@ -1643,14 +1789,19 @@ void loop() {
       float t = (float)(millis() - animT0) / kSlideMs;
       home.shift = animFrom * (1 - ui::easeOut(t));
       if (t >= 1) { home.shift = 0; animating = false; }
-      render();
+      renderHome(draw::kIcons);
       delay(1);
       return;
     }
+    if (B.round && view.kind == draw::Kind::Home) draw::warmCarousel(view.tiles, home.focus);   // 手の空いたコマで、アイコンの作り置きを 1 つ作る
     if (screen == Screen::Clock || screen == Screen::Home) {   // 分が変わったら描き直す（時計・ホームの時刻）
       struct tm tm;
       localTm(tm);
-      if (tm.tm_min != lastMinute) { bool first = lastMinute < 0; lastMinute = tm.tm_min; if (!first) render(); }
+      if (tm.tm_min != lastMinute) {
+        bool first = lastMinute < 0;
+        lastMinute = tm.tm_min;
+        if (!first) { if (screen == Screen::Home) renderHome(draw::kTop); else render(); }
+      }
     }
   }
   delay(15);

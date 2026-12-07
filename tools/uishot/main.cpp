@@ -2,7 +2,11 @@
 //   作る:   cmake -S tools/uishot -B build/uishot && cmake --build build/uishot -j
 //   描く:   build/uishot/uishot <出力先の dir> [接頭辞（既定 after）]     → <接頭辞>_<機種>_<番号>_<名前>.png（StopWatch 466×466・CoreS3 320×240）
 //   確かめ: build/uishot/uishot --check    丸い画面の円の外に描いていないか・文言の表に font に無い字（□ になる字）が無いか（ctest の uishot_check。リポジトリの直下で）
-//   測る:   build/uishot/uishot --bench    画面ごとの描く時間（host。実機の値ではなく、前後の比べ用）
+//           ＋ 部分だけ描き直したコマ（滑りの途中・分の変わり目・押した手応え・選択の移動・進み具合）が、全部描いたコマと 1 画素も違わないか
+//           ＋ RAM に写した font（src/fastfont.h）の字が、元の font と 1 画素も違わないか
+//   測る:   build/uishot/uishot --bench    1 コマの仕事の量（スプライトへ書く画素・画面へ送る画素・font をたどる量・アイコンを描き直す数）と host の時間。
+//           host の時間は実機の時間を表さない（PC はメモリも flash も速い。2026-12-08 CoreS3 実測: host 28µs の画面が実機 135ms）。
+//           実機で効くのは「量」のほう。実機の時間は、シリアルの perf で測る（docs/design.md 18.6）
 // 画面の中身（アプリの名前・版）は見本。文言は src/strings.h、配置は src/ui.h と同じものを使う。
 #include <chrono>
 #include <cstdarg>
@@ -302,6 +306,195 @@ static int missingGlyphs(const char *path) {
   return bad;
 }
 
+// ---- 部分だけ描き直したコマが、全部描いたコマと同じ絵になること（--check）
+static std::vector<uint16_t> grab() {
+  const uint16_t *p = (const uint16_t *)cv.getBuffer();
+  return std::vector<uint16_t>(p, p + B->w * B->h);
+}
+static int diffCount(const std::vector<uint16_t> &a) {
+  const uint16_t *p = (const uint16_t *)cv.getBuffer();
+  int n = 0;
+  for (size_t i = 0; i < a.size(); i++) n += a[i] != p[i];
+  return n;
+}
+static void fresh() { draw::shown() = draw::kShownNone; }
+static void setupList() {
+  v = View();
+  v.title = tx::kMenu;
+  v.items.push_back(mk(tx::kApps, draw::kGo));
+  v.items.push_back(mk(tx::kBootNow));
+  v.items.push_back(mk(tx::kLater, draw::kBtn, true, "sub"));
+  v.pin = mk(tx::kBack);
+}
+// partial() が描いたスプライトと、full() が描いたスプライトを比べる
+static int samePixels(const char *what, std::function<void()> before, std::function<void()> partial, std::function<void()> full) {
+  resetStatus();
+  fresh(); before();
+  partial();
+  auto got = grab();
+  fresh(); full();
+  int d = diffCount(got);
+  if (d) printf("FAIL %s %s: 部分の描き直しが、全部描いた絵と %d 画素ちがう\n", B->name, what, d);
+  return d ? 1 : 0;
+}
+static int partialChecks() {
+  int fail = 0;
+  resetStatus();
+  if (B->round) {
+    v = homeView(true);
+    for (int step = 0; step < 6; step++) {   // 滑り: いろいろな位置から、アイコンの帯だけ／名前も
+      float sh[] = {0.9f, 0.5f, 0.12f, 0, -0.6f, 1.7f};
+      fail += samePixels("home_slide",
+        [&] { home = draw::Home(); home.focus = step % 5; home.shift = sh[(step + 1) % 6]; draw::homeCarousel(cv, *B, v, home, st); },
+        [&] { home.focus = (step + 1) % 5; home.shift = sh[step]; draw::homeCarousel(cv, *B, v, home, st, draw::kIcons | draw::kLabel);
+              home.shift = sh[(step + 2) % 6]; draw::homeCarousel(cv, *B, v, home, st, draw::kIcons); },
+        [&] { draw::homeCarousel(cv, *B, v, home, st); });
+    }
+    fail += samePixels("home_minute",
+      [&] { home = draw::Home(); draw::homeCarousel(cv, *B, v, home, st); },
+      [&] { st.mm = 48; st.battery = 9; draw::homeCarousel(cv, *B, v, home, st, draw::kTop); },
+      [&] { draw::homeCarousel(cv, *B, v, home, st); });
+  } else {
+    v = homeView(true);
+    fail += samePixels("home_press",
+      [&] { home = draw::Home(); draw::homeGrid(cv, *B, v, home, st); },
+      [&] { home.pressed = 4; draw::homeGrid(cv, *B, v, home, st, 0, 4); home.pressed = 1; draw::homeGrid(cv, *B, v, home, st, 0, 4); draw::homeGrid(cv, *B, v, home, st, 0, 1); },
+      [&] { draw::homeGrid(cv, *B, v, home, st); });
+    fail += samePixels("home_minute",
+      [&] { home = draw::Home(); draw::homeGrid(cv, *B, v, home, st); },
+      [&] { st.mm = 48; st.battery = 9; draw::homeGrid(cv, *B, v, home, st, draw::kTop); },
+      [&] { draw::homeGrid(cv, *B, v, home, st); });
+  }
+  // 一覧・時計: 選択が動いた 2 行だけ
+  for (int k = 0; k < 2; k++) {
+    if (k == 1 && !B->round) break;
+    std::vector<ui::Cell> cells;
+    auto drawAll = [&] {
+      cells = k == 0 ? draw::list(cv, *B, caps, v, nav, st) : draw::clock(cv, *B, caps, v, nav, st);
+    };
+    fail += samePixels(k == 0 ? "list_move" : "clock_move",
+      [&] { if (k == 0) setupList(); else v = clockView();
+            if (!caps.pinnedRow) v.pinned = false;
+            nav = ui::ListNav(); nav.setup((int)v.items.size(), v.pinned, B->slots - v.firstSlot); nav.focus = 0; drawAll(); },
+      [&] { int y0, y1; int old = nav.focus; nav.focus = 1; draw::rowsOnly(cv, *B, v, cells, nav.focus, old, nav.focus, y0, y1); },
+      drawAll);
+  }
+  // 進み具合・起動前の画面: 伸びた分だけ
+  fail += samePixels("progress_step",
+    [&] { draw::progress(cv, *B, tx::kPgInstall, tx::kPgKeepPower, 0.0f); draw::progress(cv, *B, tx::kPgInstall, tx::kPgKeepPower, 0.1f); },
+    [&] { for (int p = 12; p <= 100; p += 2) draw::progress(cv, *B, tx::kPgInstall, tx::kPgKeepPower, p / 100.f); },
+    [&] { draw::progress(cv, *B, tx::kPgInstall, tx::kPgKeepPower, 1.0f); });
+  Tile t0 = tiles(true)[0];
+  fail += samePixels("splash_step",
+    [&] { draw::splash(cv, *B, t0, 0.0f, caps.buttons); },
+    [&] { for (int p = 1; p <= 73; p++) draw::splash(cv, *B, t0, p / 100.f, caps.buttons); },
+    [&] { draw::splash(cv, *B, t0, 0.73f, caps.buttons); });
+  // 輪: 少しずつ伸ばしても、1 回で描いても同じ
+  if (B->round) {
+    fail += samePixels("ring_steps",
+      [&] { cv.fillScreen(0); },
+      [&] { int a = 0; for (int d = 7; d <= 331; d += 9) { draw::ring(cv, 233, 233, 215, 227, a, d, draw::kAccent); a = d; } },
+      [&] { cv.fillScreen(0); draw::ring(cv, 233, 233, 215, 227, 0, 331, draw::kAccent); });
+  }
+  return fail;
+}
+// RAM に写した font の字が、元の font と同じ絵になること（RAM が足りず元の font へ落ちる場合も）
+static int fontChecks() {
+  struct Pair { const lgfx::IFont *fast; const lgfx::IFont *rom; const uint8_t *raw; };
+  Pair ps[] = {{draw::f16(), &lgfx::fonts::lgfxJapanGothicP_16, lgfx_font_japan_gothic_p_16}, {draw::f20(), &lgfx::fonts::lgfxJapanGothicP_20, lgfx_font_japan_gothic_p_20},
+               {draw::f24(), &lgfx::fonts::lgfxJapanGothicP_24, lgfx_font_japan_gothic_p_24}, {draw::f28(), &lgfx::fonts::lgfxJapanGothicP_28, lgfx_font_japan_gothic_p_28}};
+  const char *lines[] = {"ControlDeck 0.4.0 (v1.2) #%&@", "アップデートあり・未インストール", "電源を切らないでください。起動します", "前回は異常終了しました（月火水木金土日）", "\xE2\x80\xBA は無い字"};
+  int fail = 0;
+  for (auto &p : ps) {
+    fastfont::Font small(p.raw, 64);   // すぐ一杯になる: 入らない字は元の font で描く
+    const lgfx::IFont *cand[] = {p.fast, &small};
+    for (auto *f : cand) {
+      for (int pass = 0; pass < 2; pass++) {   // 2 回目は RAM に入った後
+        cv.fillScreen(0);
+        int y = 4;
+        for (auto *l : lines) { draw::text(cv, p.rom, draw::kFg, l, 2, y, lgfx::top_left); y += 32; }
+        int wRom = 0, wFast = 0;
+        cv.setFont(p.rom);
+        for (auto *l : lines) wRom += cv.textWidth(l);
+        auto want = grab();
+        cv.fillScreen(0);
+        y = 4;
+        for (auto *l : lines) { draw::text(cv, f, draw::kFg, l, 2, y, lgfx::top_left); y += 32; }
+        cv.setFont(f);
+        for (auto *l : lines) wFast += cv.textWidth(l);
+        int d = diffCount(want);
+        if (d || wRom != wFast) { fail++; printf("FAIL font: RAM に写した font の絵が元と %d 画素ちがう（幅 %d / %d）\n", d, wFast, wRom); }
+      }
+    }
+  }
+  return fail;
+}
+
+// ---- 1 コマの仕事の量（--bench）
+struct Work {
+  const char *name;
+  std::function<void()> prep;   // 測る前の状態を作る（全部描く）
+  std::function<void()> frame;  // 測る 1 コマ
+  int pushed;                   // 画面へ送る画素
+};
+static void benchRow(const char *name, const std::function<void()> &prep, const std::function<void()> &frame, int pushed) {
+  // 書いた画素: スプライトを印の色で埋めてから 1 コマ描き、印でなくなった画素を数える（黒を塗った所も数えるため、印は使わない色）
+  const uint16_t kMark = 0x0821;
+  if (prep) prep();
+  uint16_t *p = (uint16_t *)cv.getBuffer();
+  std::vector<uint16_t> keep(p, p + B->w * B->h);
+  frame();   // 作り置き（アイコン・font）を温める
+  if (prep) prep();
+  for (int i = 0; i < B->w * B->h; i++) p[i] = kMark;
+  fastfont::Stats f0 = fastfont::stats();
+  draw::TileStats t0 = draw::tileStats();
+  frame();
+  fastfont::Stats f1 = fastfont::stats();
+  draw::TileStats t1 = draw::tileStats();
+  int wrote = 0;
+  for (int i = 0; i < B->w * B->h; i++) wrote += p[i] != kMark;
+  const int N = 200;
+  double us = 0;
+  for (int i = 0; i < N; i++) {
+    if (prep) prep();
+    auto a = std::chrono::steady_clock::now();
+    frame();
+    us += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - a).count();
+  }
+  printf("%-10s %-22s %7d %7d %6u %6u %8u %5u %9.1f\n", B->name, name, wrote, pushed < 0 ? B->w * B->h : pushed, (unsigned)(f1.lookups - f0.lookups),
+         (unsigned)(f1.walks - f0.walks), (unsigned)(f1.walkBytes - f0.walkBytes), (unsigned)(t1.renders - t0.renders), us / N);
+}
+static void benchPartials() {
+  resetStatus();
+  const int W = B->w;
+  if (B->round) {
+    v = homeView(true);
+    auto prep = [] { fresh(); home = draw::Home(); home.focus = 1; home.shift = 0.6f; draw::homeCarousel(cv, *B, v, home, st); };
+    benchRow("~home_slide_frame", prep, [] { home.shift = 0.4f; draw::homeCarousel(cv, *B, v, home, st, draw::kIcons); }, W * (draw::kCarIconsY1 - draw::kCarIconsY0));
+    benchRow("~home_move_first", prep, [] { home.focus = 2; home.shift = 1; draw::homeCarousel(cv, *B, v, home, st, draw::kIcons | draw::kLabel); }, W * (draw::kCarLabelY1 - draw::kCarIconsY0));
+    benchRow("~home_minute", prep, [] { draw::homeCarousel(cv, *B, v, home, st, draw::kTop); }, W * draw::kCarTopH);
+  } else {
+    v = homeView(true);
+    auto prep = [] { fresh(); home = draw::Home(); draw::homeGrid(cv, *B, v, home, st); };
+    benchRow("~home_press", prep, [] { home.pressed = 1; draw::homeGrid(cv, *B, v, home, st, 0, 1); }, ui::gridCellW(*B) * ui::gridCellH(*B));
+    benchRow("~home_minute", prep, [] { draw::homeGrid(cv, *B, v, home, st, draw::kTop); }, W * ui::kGridTop);
+  }
+  static std::vector<ui::Cell> cells;
+  auto prepList = [] {
+    fresh(); setupList();
+    if (!caps.pinnedRow) v.pinned = false;
+    nav = ui::ListNav(); nav.setup((int)v.items.size(), v.pinned, B->slots - v.firstSlot); nav.focus = 0;
+    cells = draw::list(cv, *B, caps, v, nav, st);
+  };
+  benchRow("~list_move", prepList, [] { int y0, y1; draw::rowsOnly(cv, *B, v, cells, 1, 0, 1, y0, y1); }, W * (2 * B->rowH + B->gap));
+  auto prepProg = [] { fresh(); draw::progress(cv, *B, tx::kPgInstall, tx::kPgKeepPower, 0.40f); };
+  benchRow("~progress_step", prepProg, [] { draw::progress(cv, *B, tx::kPgInstall, tx::kPgKeepPower, 0.42f); }, B->round ? 240 * 84 + 60 * 60 : W * 68);
+  static Tile t0;
+  t0 = tiles(true)[0];
+  auto prepSplash = [] { fresh(); draw::splash(cv, *B, t0, 0.40f, caps.buttons); };
+  benchRow("~splash_step", prepSplash, [] { draw::splash(cv, *B, t0, 0.42f, caps.buttons); }, B->round ? 40 * 40 : (W - 80) * 8);
+}
+
 int main(int argc, char **argv) {
   bool check = argc > 1 && !strcmp(argv[1], "--check"), bench = argc > 1 && !strcmp(argv[1], "--bench");
   if (argc < 2) { fprintf(stderr, "usage: uishot <outdir> [prefix] | --check | --bench\n"); return 2; }
@@ -309,16 +502,18 @@ int main(int argc, char **argv) {
   int fail = 0, n = 0;
   for (int b = 0; b < 2; b++) {
     setBoard(b == 1);
+    if (bench && b == 0) {
+      printf("1 コマの仕事の量。実機で時間になるのは左の 6 列（host の時間は実機を表さない。実機はシリアルの perf で測る）\n");
+      printf("~ の行は、部分だけ描き直すコマ（滑りの途中・分の変わり目・押した手応え・選択の移動・進み具合）\n");
+      printf("%-10s %-22s %7s %7s %6s %6s %8s %5s %9s\n", "機種", "画面", "書く画素", "送る画素", "字", "font探し", "探すbyte", "icon描き", "host µs");
+    }
     for (auto &sc : scenes()) {
       n++;
       if (bench) {
-        const int N = 100;
-        auto t0 = std::chrono::steady_clock::now();
-        for (int i = 0; i < N; i++) sc.render();
-        double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / N;
-        printf("%-10s %-22s %8.1f us\n", B->name, sc.name.c_str(), us);
+        benchRow(sc.name.c_str(), nullptr, [&] { fresh(); sc.render(); }, -1);
         continue;
       }
+      fresh();
       sc.render();
       if (check) {
         int bad = outsideCircle();
@@ -328,6 +523,16 @@ int main(int argc, char **argv) {
       std::string path = dir + "/" + prefix + "_" + B->name + "_" + sc.name + ".png";
       if (!savePng(path)) { fprintf(stderr, "書けません: %s\n", path.c_str()); return 1; }
     }
+    if (bench) benchPartials();
+    if (check) fail += partialChecks();
+  }
+  if (check) fail += fontChecks();
+  if (bench) {
+    fastfont::Stats fs = fastfont::stats();
+    printf("font: 全画面を描いた後、RAM に持つ字 %u・RAM %u バイト（4 つの大きさの合計。英数字の部分を含む）・入りきらず元の font で描いた回数 %u\n", (unsigned)fs.glyphs, (unsigned)fs.ramBytes, (unsigned)fs.fallbacks);
+    size_t tb = 0;
+    for (auto &e : draw::tileCache()) tb += (size_t)e.spr->width() * e.spr->height() * 2;
+    printf("icon: 作り置き %u 個・%u バイト（実機では PSRAM）\n", (unsigned)draw::tileCache().size(), (unsigned)tb);
   }
   if (check) {
     fail += missingGlyphs("src/strings.h");

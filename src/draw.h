@@ -15,6 +15,8 @@
 #include <cstdio>
 #include <string>
 #include <vector>
+#include <lgfx/Fonts/IPA/lgfx_font_japan.h>
+#include "fastfont.h"
 #include "icon.h"
 #include "strings.h"
 #include "ui.h"
@@ -40,10 +42,11 @@ constexpr uint16_t kDanger = rgb565(190, 44, 36);     // 消す・戻れない�
 constexpr uint16_t kKeyA = rgb565(255, 214, 10);      // 黄のスイッチ
 constexpr uint16_t kKeyB = rgb565(40, 140, 255);      // 青のスイッチ
 
-inline const lgfx::IFont *f16() { return &fonts::lgfxJapanGothicP_16; }
-inline const lgfx::IFont *f20() { return &fonts::lgfxJapanGothicP_20; }
-inline const lgfx::IFont *f24() { return &fonts::lgfxJapanGothicP_24; }
-inline const lgfx::IFont *f28() { return &fonts::lgfxJapanGothicP_28; }
+// 日本語の font は fastfont.h の包みを通す（使った字を内蔵 RAM に持ち、flash の font を毎回たどらない。字の形は lgfxJapanGothicP と同じ）
+inline const lgfx::IFont *f16() { static fastfont::Font f(lgfx_font_japan_gothic_p_16); return &f; }
+inline const lgfx::IFont *f20() { static fastfont::Font f(lgfx_font_japan_gothic_p_20); return &f; }
+inline const lgfx::IFont *f24() { static fastfont::Font f(lgfx_font_japan_gothic_p_24); return &f; }
+inline const lgfx::IFont *f28() { static fastfont::Font f(lgfx_font_japan_gothic_p_28); return &f; }
 
 // ---- 描くもの（main.cpp が作る）
 struct Tile {                 // ホームのアイコン 1 つ（アプリ、またはメニュー）
@@ -300,6 +303,189 @@ inline void tile(Canvas &cv, int cx, int cy, int size, const Tile &t, bool round
   badges(cv, cx, cy, size, t.badges, round, bg);
 }
 
+// ---- アイコンの作り置き
+// アイコン 1 つを描くのは重い（グラデーション・頭文字の引き伸ばし・印）。1 回だけ小さなスプライトへ描いて持っておき、
+// 毎コマはそこから画面のスプライトへ写すだけにする（黒は写さない＝角の外は下の絵が残る。大きさが違えば近い画素を拾って縮める）。
+// 鍵は見た目を決めるものすべて（id・名前・色・印・絵の中身・形・大きさ・沈める量）。変われば別の作り置きになり、古いものは追い出す。
+struct TileEntry {
+  uint32_t key = 0;
+  int size = 0;
+  uint32_t used = 0;
+  Canvas *spr = nullptr;
+};
+inline std::vector<TileEntry> &tileCache() {
+  static std::vector<TileEntry> c;
+  return c;
+}
+constexpr size_t kTileCacheMax = 64;   // 16 アプリ＋歯車 × 3 段（StopWatch）が入る。128px で 1 つ 32KB（PSRAM）
+struct TileStats { uint32_t hits = 0, renders = 0; };
+inline TileStats &tileStats() {
+  static TileStats s;
+  return s;
+}
+inline int tilePad(int size, bool round) { return (round ? 2 : 8) + (size & 1); }   // 一辺を偶数にそろえる（中心がずれない）
+inline uint32_t tileKey(const Tile &t, bool round, int fade) {
+  uint32_t h = icon::hash(t.id) ^ (icon::hash(t.name) * 31u);
+  auto add = [&](uint32_t v) { h = (h ^ v) * 16777619u; };
+  add(t.badges); add(t.menu); add(round); add((uint32_t)fade); add(t.hasColor ? t.color | 0x1000000u : 0);
+  if (t.img) for (int i = 0; i < 1024; i += 13) add(t.img[i]);   // 絵の中身（同じ場所に別の絵が来ることがある）
+  else add(0xFFFFu);
+  return h;
+}
+inline Canvas *cachedTile(const Tile &t, int size, bool round, int fade) {
+  static uint32_t tick = 0;
+  uint32_t key = tileKey(t, round, fade);
+  auto &c = tileCache();
+  for (auto &e : c)
+    if (e.key == key && e.size == size) { e.used = ++tick; tileStats().hits++; return e.spr; }
+  Canvas *spr = new Canvas();
+  spr->setColorDepth(16);
+#if defined(ESP_PLATFORM)
+  spr->setPsram(true);
+#endif
+  int side = size + 2 * tilePad(size, round);   // 印がアイコンの外へはみ出す分の余白
+  if (!spr->createSprite(side, side)) { delete spr; return nullptr; }
+  spr->fillScreen(kBg);
+  tile(*spr, side / 2, side / 2, size, t, round, kBg, fade);
+  tileStats().renders++;
+  if (c.size() >= kTileCacheMax) {   // いちばん使っていないものを追い出す
+    size_t old = 0;
+    for (size_t i = 1; i < c.size(); i++)
+      if (c[i].used < c[old].used) old = i;
+    delete c[old].spr;
+    c.erase(c.begin() + old);
+  }
+  TileEntry e;
+  e.key = key; e.size = size; e.used = ++tick; e.spr = spr;
+  c.push_back(e);
+  return spr;
+}
+inline bool tileCached(const Tile &t, int size, bool round, int fade) {
+  uint32_t key = tileKey(t, round, fade);
+  for (auto &e : tileCache())
+    if (e.key == key && e.size == size) return true;
+  return false;
+}
+// カルーセルの作り置きを、手の空いたときに 1 つだけ作る（選択に近いものから。3 段: 128・76・48）。作ったら true。
+// 初めて滑らせたコマで作ると、そのコマだけ遅れるため
+inline bool warmCarousel(const std::vector<Tile> &tiles, int focus) {
+  static const int level[3] = {128, 76, 48}, fade[3] = {0, 65, 100};
+  int n = (int)tiles.size();
+  if (n > 16) n = 16;
+  for (int d = 0; d < n; d++)
+    for (int sgn = -1; sgn <= 1; sgn += 2) {
+      int i = focus + sgn * d;
+      if (i < 0 || i >= n || (d == 0 && sgn > 0)) continue;
+      for (int k = 0; k < 3; k++)
+        if (!tileCached(tiles[i], level[k], true, fade[k])) { cachedTile(tiles[i], level[k], true, fade[k]); return true; }
+    }
+  return false;
+}
+// 作り置き（一辺 S）を、中心 (cx, cy)・一辺 s で写す。黒（0）は写さない。両方 16 ビットのスプライト（中の形式が同じ）なので、値をそのまま写す
+inline void blit(Canvas &dst, const Canvas &src, int S, int cx, int cy, int s) {
+  if (s <= 0 || S <= 0) return;
+  const uint16_t *sb = (const uint16_t *)src.getBuffer();
+  uint16_t *db = (uint16_t *)dst.getBuffer();
+  if (!sb || !db) return;
+  const int W = dst.width(), H = dst.height();
+  int x0 = cx - s / 2, y0 = cy - s / 2;
+  uint32_t step = ((uint32_t)S << 16) / (uint32_t)s;
+  int k0 = x0 < 0 ? -x0 : 0, k1 = x0 + s > W ? W - x0 : s;
+  for (int i = 0; i < s; i++) {
+    int y = y0 + i;
+    if (y < 0 || y >= H) continue;
+    const uint16_t *sr = sb + (((uint32_t)i * step) >> 16) * S;
+    uint16_t *dr = db + y * W + x0;
+    uint32_t fx = (uint32_t)k0 * step;
+    for (int k = k0; k < k1; k++, fx += step) {
+      uint16_t p = sr[fx >> 16];
+      if (p) dr[k] = p;
+    }
+  }
+}
+// アイコンを作り置きから描く。level = 作り置きの一辺（size 以上）。作れなかったら直に描く
+inline void tileFast(Canvas &cv, int cx, int cy, int size, const Tile &t, bool round, int level, int fade) {
+  if (level < size) level = size;
+  Canvas *spr = cv.getColorDepth() == 16 ? cachedTile(t, level, round, fade) : nullptr;
+  int side = level + 2 * tilePad(level, round);
+  if (spr) blit(cv, *spr, side, cx, cy, size == level ? side : size * side / level);
+  else tile(cv, cx, cy, size, t, round, kBg, fade);
+}
+
+// 今スプライトに載っている画面（部分だけ描き直してよいかの判断に使う。別の画面が載っていたら全部描く）
+enum Shown { kShownNone, kShownList, kShownClock, kShownCarousel, kShownGrid, kShownProgress, kShownSplash };
+inline Shown &shown() {
+  static Shown s = kShownNone;
+  return s;
+}
+// 描き直した範囲（画面へ送る範囲）。full = 画面全部
+struct Dirty {
+  bool full = true;
+  int n = 0;
+  ui::Rect r[2];
+  void add(int x, int y, int w, int h) { if (n < 2) r[n++] = {x, y, w, h}; }
+};
+
+// 輪の一部（半径 r0〜r1・上（12 時）から時計回りに from〜to 度）を囲む矩形
+inline ui::Rect arcBox(int cx, int cy, int r0, int r1, int from, int to) {
+  if (to - from >= 360) return {cx - r1 - 1, cy - r1 - 1, 2 * r1 + 3, 2 * r1 + 3};
+  float xa = 1e9f, ya = 1e9f, xb = -1e9f, yb = -1e9f;
+  auto pt = [&](float deg, int r) {
+    float a = deg * 3.14159265f / 180.f, x = cx + sinf(a) * r, y = cy - cosf(a) * r;
+    xa = std::min(xa, x); xb = std::max(xb, x); ya = std::min(ya, y); yb = std::max(yb, y);
+  };
+  pt(from, r0); pt(from, r1); pt(to, r0); pt(to, r1);
+  for (int q = (from / 90 + 1) * 90; q < to; q += 90) pt(q, r1);   // 上下左右の端をまたぐとき
+  int x = (int)xa - 2, y = (int)ya - 2;
+  return {x, y, (int)xb + 3 - x, (int)yb + 3 - y};
+}
+// 輪（半径 r0〜r1）を、上（12 時）から時計回りに from〜to 度だけ塗る（0〜360 で 1 周）。
+// 行ごとに短い横線を引く（M5GFX の fillArc は角度ごとの計算が重い）。伸びた分だけ描くときは from に前の角度を渡す
+inline void ring(Canvas &cv, int cx, int cy, int r0, int r1, int from, int to, uint16_t col) {
+  if (from < 0) from = 0;
+  if (to > 360) to = 360;
+  if (to <= from || r1 <= r0) return;
+  bool full = from == 0 && to == 360;
+  // 角度 a の向きは (sin a, -cos a)（画面は y が下向き）。1024 倍の整数で持つ
+  auto dir = [](int deg, int &ux, int &uy) {
+    float a = deg * 3.14159265f / 180.f;
+    ux = (int)lroundf(sinf(a) * 1024); uy = (int)lroundf(-cosf(a) * 1024);
+  };
+  int fx, fy, tx_, ty_;
+  dir(from, fx, fy);
+  dir(to, tx_, ty_);
+  auto before = [](int dx, int dy, int deg, int ux, int uy) -> bool {   // 点の角度が deg より手前（0 度から時計回りに数えて）か
+    if (deg <= 0) return false;
+    if (deg >= 360) return true;
+    int cr = dx * uy - dy * ux;
+    if (deg <= 180) return dx >= 0 && cr > 0;
+    return dx >= 0 || cr > 0;
+  };
+  ui::Rect box = arcBox(cx, cy, r0, r1, from, to);
+  auto span = [&](int y, int xa, int xb) {   // [xa, xb] の横線。角度の内側だけを、続きごとに引く
+    if (xa > xb) return;
+    if (full) { cv.drawFastHLine(cx + xa, y, xb - xa + 1, col); return; }
+    xa = std::max(xa, box.x - cx);
+    xb = std::min(xb, box.x + box.w - cx);
+    int dy = y - cy, run = 0;
+    bool open = false;
+    for (int dx = xa; dx <= xb + 1; dx++) {
+      bool in = dx <= xb && before(dx, dy, to, tx_, ty_) && !before(dx, dy, from, fx, fy);
+      if (in && !open) { run = dx; open = true; }
+      if (!in && open) { cv.drawFastHLine(cx + run, y, dx - run, col); open = false; }
+    }
+  };
+  int dyA = std::max(-r1, box.y - cy), dyB = std::min(r1, box.y + box.h - cy);
+  for (int dy = dyA; dy <= dyB; dy++) {
+    int xo = (int)sqrtf((float)(r1 * r1 - dy * dy));
+    int ady = dy < 0 ? -dy : dy;
+    if (ady >= r0) { span(cy + dy, -xo, xo); continue; }
+    int xi = (int)ceilf(sqrtf((float)(r0 * r0 - dy * dy)));
+    span(cy + dy, -xo, -xi);
+    span(cy + dy, xi, xo);
+  }
+}
+
 // 電池の小さな絵（幅 24・高さ 12）。x, y は左上
 inline void batteryGlyph(Canvas &cv, int x, int y, int pct, bool charging) {
   uint16_t col = charging ? kOk : (pct < 20 ? kErr : kDim);
@@ -392,11 +578,24 @@ inline void row(Canvas &cv, const ui::Board &B, const ui::Rect &r, const Item &i
   }
 }
 
+// 選択が動いただけのとき: 変わった 2 行（前の選択 a・今の選択 b）だけを描き直す。描いた範囲（上端・下端）を返す
+inline void rowsOnly(Canvas &cv, const ui::Board &B, const View &v, const std::vector<ui::Cell> &cells, int focus, int a, int b, int &y0, int &y1) {
+  y0 = B.h; y1 = 0;
+  for (auto &c : cells) {
+    if (c.item != a && c.item != b) continue;
+    cv.fillRect(c.r.x, c.r.y, c.r.w, c.r.h, kBg);
+    row(cv, B, c.r, c.pinned ? v.pin : v.items[c.item], c.item == focus);
+    y0 = std::min(y0, c.r.y);
+    y1 = std::max(y1, c.r.y + c.r.h);
+  }
+}
+
 // ---- リストの画面（詳細・メニュー・診断・設定・確認・結果）。描いた行（当たり判定に使う）を返す
 inline std::vector<ui::Cell> list(Canvas &cv, const ui::Board &B, const Caps &caps, const View &v, const ui::ListNav &nav, const Status &st) {
   const bool SMALL = B.h < 300;
   const int W = B.w, CX = B.w / 2;
   cv.fillScreen(kBg);
+  shown() = kShownList;
   // 見出し（詳細は左に小さなアイコン）
   const lgfx::IFont *ft = SMALL ? f20() : f24();
   cv.setFont(ft);
@@ -415,7 +614,7 @@ inline std::vector<ui::Cell> list(Canvas &cv, const ui::Board &B, const Caps &ca
   if (isz) {
     Tile t = v.tile;
     t.badges = 0;
-    tile(cv, x0 + isz / 2, B.titleY, isz, t, B.round);
+    tileFast(cv, x0 + isz / 2, B.titleY, isz, t, B.round, isz, 0);
   }
   text(cv, ft, titleCol, title, x0 + isz + igap, B.titleY, lgfx::middle_left);
   cv.setFont(f16());
@@ -462,9 +661,10 @@ inline std::vector<ui::Cell> clock(Canvas &cv, const ui::Board &B, const Caps &c
   const int CX = B.w / 2, R = B.w / 2;
   cv.fillScreen(kBg);
   uint16_t bc = st.charging ? kOk : (st.battery < 20 ? kErr : kAccent);
-  cv.fillArc(CX, R, R - 9, R - 4, 0, 360, kCard);
+  shown() = kShownClock;
+  ring(cv, CX, R, R - 9, R - 4, 0, 360, kCard);
   int deg = 360 * std::min(100, std::max(0, st.battery)) / 100;
-  if (deg > 0) cv.fillArc(CX, R, R - 9, R - 4, -90, -90 + deg, bc);
+  ring(cv, CX, R, R - 9, R - 4, 0, deg, bc);
   cv.setFont(&fonts::Font7);
   cv.setTextSize(2);
   cv.setTextColor(st.timeKnown ? kFg : kFaint);
@@ -488,85 +688,136 @@ inline std::vector<ui::Cell> clock(Canvas &cv, const ui::Board &B, const Caps &c
 }
 
 // ---- ホーム（StopWatch）: 横のカルーセル。描いたアイコンの位置（当たり判定に使う）を返す
+// 部分ごとに描ける（parts）。滑っている間はアイコンの帯だけを描き直す（画面全体を塗り直さない。PSRAM への書き込みが 1 コマの時間を決めるため）
 constexpr int kHomeTopTapY = 84;   // これより上のタップは時計へ
-inline std::vector<ui::IconPos> homeCarousel(Canvas &cv, const ui::Board &B, const View &v, const Home &h, const Status &st) {
-  const int CX = B.w / 2;
-  cv.fillScreen(kBg);
-  text(cv, f24(), st.timeKnown ? kFg : kFaint, timeText(st), CX, 40);
-  cv.setFont(f16());
-  if (!st.notice.empty() || !st.warn.empty()) {
-    bool n = !st.notice.empty();
-    text(cv, f16(), n ? (st.noticeErr ? kErr : kWarn) : kWarn, fit(cv, n ? st.notice : st.warn, ui::textWidthAt(B, 66, 16)), CX, 66);
+enum Part : unsigned { kTop = 1, kIcons = 2, kLabel = 4, kLegend = 8, kAll = 15 };
+constexpr int kCarTopH = 86;                         // 上（時刻・電池・知らせ）: 0〜86
+constexpr int kCarIconsY0 = 112, kCarIconsY1 = 252;  // アイコンの帯
+constexpr int kCarLabelY0 = 262, kCarLabelY1 = 376;  // 名前・状態・位置の印
+constexpr int kCarLegendY0 = 380, kCarLegendY1 = 430;
+inline std::vector<ui::IconPos> homeCarousel(Canvas &cv, const ui::Board &B, const View &v, const Home &h, const Status &st, unsigned parts = kAll) {
+  const int CX = B.w / 2, W = B.w;
+  static std::vector<ui::Rect> prev;   // 前のコマで描いたアイコンの場所（次のコマでそこだけ消す）
+  if (shown() != kShownCarousel) parts = kAll;   // 別の画面が載っている
+  shown() = kShownCarousel;
+  if (parts == kAll) {
+    cv.fillScreen(kBg);
+    prev.clear();
   } else {
-    std::string bt = batteryText(st, true);
-    int bw = cv.textWidth(bt.c_str());
-    batteryGlyph(cv, CX - (bw + 30) / 2, 60, st.battery, st.charging);
-    text(cv, f16(), st.battery < 20 && !st.charging ? kErr : kDim, bt, CX - (bw + 30) / 2 + 30, 67, lgfx::middle_left);
+    if (parts & kTop) cv.fillRect(0, 0, W, kCarTopH, kBg);
+    if (parts & kLabel) cv.fillRect(0, kCarLabelY0, W, kCarLabelY1 - kCarLabelY0, kBg);
+    if (parts & kLegend) cv.fillRect(0, kCarLegendY0, W, kCarLegendY1 - kCarLegendY0, kBg);
+    if (parts & kIcons) {
+      for (auto &r : prev) cv.fillRect(r.x, r.y, r.w, r.h, kBg);
+      prev.clear();
+    }
+  }
+  if (parts & kTop) {
+    text(cv, f24(), st.timeKnown ? kFg : kFaint, timeText(st), CX, 40);
+    cv.setFont(f16());
+    if (!st.notice.empty() || !st.warn.empty()) {
+      bool n = !st.notice.empty();
+      text(cv, f16(), n ? (st.noticeErr ? kErr : kWarn) : kWarn, fit(cv, n ? st.notice : st.warn, ui::textWidthAt(B, 66, 16)), CX, 66);
+    } else {
+      std::string bt = batteryText(st, true);
+      int bw = cv.textWidth(bt.c_str());
+      batteryGlyph(cv, CX - (bw + 30) / 2, 60, st.battery, st.charging);
+      text(cv, f16(), st.battery < 20 && !st.charging ? kErr : kDim, bt, CX - (bw + 30) / 2 + 30, 67, lgfx::middle_left);
+    }
   }
   int count = (int)v.tiles.size();
   std::vector<ui::IconPos> icons = ui::carouselIcons(B, count, h.focus, h.shift);
-  for (auto &ip : icons) {
-    int fade = ip.size >= 120 ? 0 : std::min(120, (128 - ip.size) * 5 / 4);
-    tile(cv, ip.cx, ip.cy, ip.size, v.tiles[ip.item], true, kBg, fade);
-  }
-  if (h.focus >= 0 && h.focus < count) {
-    const Tile &t = v.tiles[h.focus];
-    cv.setFont(f28());
-    text(cv, f28(), kFg, fit(cv, t.name, ui::textWidthAt(B, 284, 28)), CX, 284);
-    cv.setFont(f20());
-    text(cv, f20(), t.statusCol, fit(cv, t.status, ui::textWidthAt(B, 316, 20)), CX, 316);
-  }
-  if (!v.info[0].empty()) {   // アプリが無いときの案内（2 行まで）
-    cv.setFont(f16());
-    auto lines = wrap(cv, B, v.info[0], 344, 20, 16, 2);
-    for (size_t i = 0; i < lines.size(); i++) text(cv, f16(), kDim, lines[i], CX, 344 + (int)i * 20);
-  } else if (count > 1 && count <= 15) {   // 位置の印
-    int gap = 14, x = CX - (count - 1) * gap / 2;
-    for (int i = 0; i < count; i++) {
-      if (i == h.focus) cv.fillRoundRect(x + i * gap - 7, 347, 14, 6, 3, kAccent);
-      else cv.fillCircle(x + i * gap, 350, 2, kFaint);
+  if (parts & kIcons) {
+    for (auto &ip : icons) {
+      // 大きさは 3 段（128・76・48）で持っておき、滑りの途中は 1 つ上の段から縮めて写す。遠いものは背景へ沈める
+      int level = ip.size > 76 ? 128 : (ip.size > 48 ? 76 : 48);
+      int fade = level == 128 ? 0 : (level == 76 ? 65 : 100);
+      if (ip.size < 40 && v.tiles[ip.item].badges) {   // 小さいものに印は付けない（つぶれて読めない）
+        Tile plain = v.tiles[ip.item];
+        plain.badges = 0;
+        tileFast(cv, ip.cx, ip.cy, ip.size, plain, true, level, fade);
+      } else {
+        tileFast(cv, ip.cx, ip.cy, ip.size, v.tiles[ip.item], true, level, fade);
+      }
+      prev.push_back({ip.cx - ip.size / 2 - 1, ip.cy - ip.size / 2 - 1, ip.size + 2, ip.size + 2});
     }
-  } else if (count > 15) {
-    char b[32];
-    snprintf(b, sizeof(b), "%d / %d", h.focus + 1, count);
-    text(cv, f16(), kDim, b, CX, 350);
   }
-  Status noNotice = st;
-  noNotice.notice.clear();   // 知らせは上に出した
-  legend(cv, B, v, noNotice);
+  if (parts & kLabel) {
+    if (h.focus >= 0 && h.focus < count) {
+      const Tile &t = v.tiles[h.focus];
+      cv.setFont(f28());
+      text(cv, f28(), kFg, fit(cv, t.name, ui::textWidthAt(B, 284, 28)), CX, 284);
+      cv.setFont(f20());
+      text(cv, f20(), t.statusCol, fit(cv, t.status, ui::textWidthAt(B, 316, 20)), CX, 316);
+    }
+    if (!v.info[0].empty()) {   // アプリが無いときの案内（2 行まで）
+      cv.setFont(f16());
+      auto lines = wrap(cv, B, v.info[0], 344, 20, 16, 2);
+      for (size_t i = 0; i < lines.size(); i++) text(cv, f16(), kDim, lines[i], CX, 344 + (int)i * 20);
+    } else if (count > 1 && count <= 15) {   // 位置の印
+      int gap = 14, x = CX - (count - 1) * gap / 2;
+      for (int i = 0; i < count; i++) {
+        if (i == h.focus) cv.fillRoundRect(x + i * gap - 7, 347, 14, 6, 3, kAccent);
+        else cv.fillCircle(x + i * gap, 350, 2, kFaint);
+      }
+    } else if (count > 15) {
+      char b[32];
+      snprintf(b, sizeof(b), "%d / %d", h.focus + 1, count);
+      text(cv, f16(), kDim, b, CX, 350);
+    }
+  }
+  if (parts & kLegend) {
+    Status noNotice = st;
+    noNotice.notice.clear();   // 知らせは上に出した
+    legend(cv, B, v, noNotice);
+  }
   return icons;
 }
 
 // ---- ホーム（CoreS3）: 3×2 の格子。描いたタイル（当たり判定に使う）を返す
-inline std::vector<ui::Cell> homeGrid(Canvas &cv, const ui::Board &B, const View &v, const Home &h, const Status &st) {
+inline void gridTop(Canvas &cv, const ui::Board &B, const Status &st) {   // 上の帯: 時刻・（知らせ か 日付）・電池
   const int W = B.w, CX = B.w / 2;
-  cv.fillScreen(kBg);
-  // 上の帯: 時刻・（知らせ か 日付）・電池
   if (!st.notice.empty()) {
     cv.setFont(f16());
     text(cv, f16(), st.noticeErr ? kErr : kWarn, fit(cv, st.notice, W - 12), CX, 13);
-  } else {
-    text(cv, f20(), st.timeKnown ? kFg : kFaint, timeText(st), 8, 13, lgfx::middle_left);
-    std::string bt = batteryText(st, false);
-    cv.setFont(f16());
-    int bw = cv.textWidth(bt.c_str());
-    batteryGlyph(cv, W - 8 - 24, 7, st.battery, st.charging);
-    text(cv, f16(), st.battery < 20 && !st.charging ? kErr : kDim, bt, W - 8 - 24 - 6 - bw, 14, lgfx::middle_left);
-    int midW = W - 2 * (bw + 24 + 6 + 8 + 8);
-    std::string mid = !st.warn.empty() ? st.warn : (st.timeKnown ? st.date : std::string(tx::kClockUnset));
-    text(cv, f16(), !st.warn.empty() || !st.timeKnown ? kWarn : kDim, fit(cv, mid, midW), CX, 14);
+    return;
   }
+  text(cv, f20(), st.timeKnown ? kFg : kFaint, timeText(st), 8, 13, lgfx::middle_left);
+  std::string bt = batteryText(st, false);
+  cv.setFont(f16());
+  int bw = cv.textWidth(bt.c_str());
+  batteryGlyph(cv, W - 8 - 24, 7, st.battery, st.charging);
+  text(cv, f16(), st.battery < 20 && !st.charging ? kErr : kDim, bt, W - 8 - 24 - 6 - bw, 14, lgfx::middle_left);
+  int midW = W - 2 * (bw + 24 + 6 + 8 + 8);
+  std::string mid = !st.warn.empty() ? st.warn : (st.timeKnown ? st.date : std::string(tx::kClockUnset));
+  text(cv, f16(), !st.warn.empty() || !st.timeKnown ? kWarn : kDim, fit(cv, mid, midW), CX, 14);
+}
+inline void gridCell(Canvas &cv, const ui::Cell &c, const Tile &t, bool pressed) {
+  if (pressed) cv.fillRoundRect(c.r.x + 3, c.r.y + 1, c.r.w - 6, c.r.h - 2, 12, kBtn);
+  tileFast(cv, c.r.x + c.r.w / 2, c.r.y + 6 + 28, 56, t, false, 56, 0);
+  cv.setFont(f16());
+  text(cv, f16(), (t.badges & icon::kNotInstalled) ? kDim : kFg, fit(cv, t.name, c.r.w), c.r.x + c.r.w / 2, c.r.y + 76);
+}
+// parts: kAll = 全部 / kTop = 上の帯だけ（分が変わった）。onlyItem >= 0 なら、そのタイル 1 つだけ描き直す（押した手応え）
+inline std::vector<ui::Cell> homeGrid(Canvas &cv, const ui::Board &B, const View &v, const Home &h, const Status &st, unsigned parts = kAll, int onlyItem = -1) {
+  const int W = B.w, CX = B.w / 2;
   int count = (int)v.tiles.size(), pages = ui::gridPages(count);
   std::vector<ui::Cell> cells = ui::gridCells(B, count, h.page);
-  for (auto &c : cells) {
-    const Tile &t = v.tiles[c.item];
-    bool pressed = c.item == h.pressed;
-    uint16_t bg = pressed ? kBtn : kBg;
-    if (pressed) cv.fillRoundRect(c.r.x + 3, c.r.y + 1, c.r.w - 6, c.r.h - 2, 12, bg);
-    tile(cv, c.r.x + c.r.w / 2, c.r.y + 6 + 28, 56, t, false, bg);
-    cv.setFont(f16());
-    text(cv, f16(), (t.badges & icon::kNotInstalled) ? kDim : kFg, fit(cv, t.name, c.r.w), c.r.x + c.r.w / 2, c.r.y + 76);
+  if (shown() != kShownGrid) { parts = kAll; onlyItem = -1; }   // 別の画面が載っている
+  shown() = kShownGrid;
+  if (onlyItem >= 0) {
+    for (auto &c : cells)
+      if (c.item == onlyItem) {
+        cv.fillRect(c.r.x, c.r.y, c.r.w, c.r.h, kBg);
+        gridCell(cv, c, v.tiles[c.item], c.item == h.pressed);
+      }
+    return cells;
   }
+  if (parts == kAll) cv.fillScreen(kBg);
+  else if (parts & kTop) cv.fillRect(0, 0, W, ui::kGridTop, kBg);
+  if (parts & kTop) gridTop(cv, B, st);
+  if (parts != kAll) return cells;
+  for (auto &c : cells) gridCell(cv, c, v.tiles[c.item], c.item == h.pressed);
   if (!v.info[0].empty()) {   // アプリが無いときの案内（下の段に 3 行まで）
     cv.setFont(f16());
     int y0 = ui::kGridTop + ui::gridCellH(B) + 22;
@@ -590,78 +841,129 @@ inline std::vector<ui::Cell> homeGrid(Canvas &cv, const ui::Board &B, const View
   return cells;
 }
 
-// ---- 長い処理の途中経過（frac < 0 は割合なし）
-inline void progress(Canvas &cv, const ui::Board &B, const std::string &title, const std::string &line, float frac) {
-  const int W = B.w, CX = B.w / 2;
-  cv.fillScreen(kBg);
+// ---- 長い処理の途中経過（frac < 0 は割合なし）。描き直した範囲を返す
+// 同じ題・同じ行のまま割合だけ進むときは、輪（棒）の伸びた分と数字だけを描き直す（インストール中は 2% ごとに呼ばれる）
+struct ProgressState {
+  std::string title, line;
+  int deg = 0;   // 描いてある輪の角度
+  float last = -1;
+};
+inline ProgressState &progressState() {
+  static ProgressState s;
+  return s;
+}
+inline Dirty progress(Canvas &cv, const ui::Board &B, const std::string &title, const std::string &line, float frac) {
+  const int W = B.w, CX = B.w / 2, R = B.w / 2;
   float f = frac < 0 ? 0 : (frac > 1 ? 1 : frac);
-  if (B.round) {
-    int R = B.w / 2;
-    cv.fillArc(CX, R, R - 18, R - 6, 0, 360, kCard);
-    if (frac >= 0 && f > 0) cv.fillArc(CX, R, R - 18, R - 6, -90, -90 + 360 * f, kAccent);
-    cv.setFont(f28());
-    text(cv, f28(), kFg, fit(cv, title, 330), CX, 140);
-    if (frac >= 0) {
-      char b[8];
-      snprintf(b, sizeof(b), "%d", (int)(f * 100));
-      cv.setFont(&fonts::Font7);
-      cv.setTextSize(1.5f);
-      int nw = cv.textWidth(b);
-      cv.setTextColor(kFg);
-      cv.setTextDatum(lgfx::middle_center);
-      cv.drawString(b, CX - 12, 226);
-      cv.setTextSize(1);
-      text(cv, f28(), kDim, "%", CX - 12 + nw / 2 + 8, 244, lgfx::middle_left);
+  ProgressState &ps = progressState();
+  Dirty d;
+  bool same = shown() == kShownProgress && ps.title == title && ps.line == line && frac >= 0 && ps.last >= 0 && frac >= ps.last;
+  shown() = kShownProgress;
+  if (!same) {   // 全部描く
+    cv.fillScreen(kBg);
+    ps.deg = 0;
+    if (B.round) {
+      ring(cv, CX, R, R - 18, R - 6, 0, 360, kCard);
+      cv.setFont(f28());
+      text(cv, f28(), kFg, fit(cv, title, 330), CX, 140);
+      cv.setFont(f20());
+      text(cv, f20(), kDim, fit(cv, line, 330), CX, 312);
+      if (frac < 0)
+        for (int i = -1; i <= 1; i++) cv.fillCircle(CX + i * 28, 226, 6, i == 0 ? kAccent : kFaint);
     } else {
-      for (int i = -1; i <= 1; i++) cv.fillCircle(CX + i * 28, 226, 6, i == 0 ? kAccent : kFaint);
+      cv.setFont(f24());
+      text(cv, f24(), kFg, fit(cv, title, W - 20), CX, 66);
+      cv.setFont(f16());
+      text(cv, f16(), kDim, fit(cv, line, W - 20), CX, 100);
+      if (frac < 0)
+        for (int i = -1; i <= 1; i++) cv.fillCircle(CX + i * 22, 140, 5, i == 0 ? kAccent : kFaint);
     }
-    cv.setFont(f20());
-    text(cv, f20(), kDim, fit(cv, line, 330), CX, 312);
-    return;
   }
-  cv.setFont(f24());
-  text(cv, f24(), kFg, fit(cv, title, W - 20), CX, 66);
-  cv.setFont(f16());
-  text(cv, f16(), kDim, fit(cv, line, W - 20), CX, 100);
-  if (frac >= 0) {
-    cv.fillRoundRect(24, 132, W - 48, 14, 7, kCard);
-    int w = (int)((W - 48) * f);
-    if (w >= 14) cv.fillRoundRect(24, 132, w, 14, 7, kAccent);
-    char b[8];
-    snprintf(b, sizeof(b), "%d%%", (int)(f * 100));
-    text(cv, f24(), kFg, b, CX, 178);
-  } else {
-    for (int i = -1; i <= 1; i++) cv.fillCircle(CX + i * 22, 140, 5, i == 0 ? kAccent : kFaint);
+  d.full = !same;
+  ps.title = title; ps.line = line; ps.last = frac;
+  if (frac < 0) return d;
+  char b[8];
+  if (B.round) {
+    int deg = (int)(360 * f);
+    if (deg > ps.deg) {
+      ring(cv, CX, R, R - 18, R - 6, ps.deg, deg, kAccent);
+      ui::Rect a = arcBox(CX, R, R - 18, R - 6, ps.deg, deg);
+      d.add(a.x, a.y, a.w, a.h);
+      ps.deg = deg;
+    }
+    cv.fillRect(CX - 120, 186, 240, 84, kBg);
+    d.add(CX - 120, 186, 240, 84);
+    snprintf(b, sizeof(b), "%d", (int)(f * 100));
+    cv.setFont(&fonts::Font7);
+    cv.setTextSize(1.5f);
+    int nw = cv.textWidth(b);
+    cv.setTextColor(kFg);
+    cv.setTextDatum(lgfx::middle_center);
+    cv.drawString(b, CX - 12, 226);
+    cv.setTextSize(1);
+    text(cv, f28(), kDim, "%", CX - 12 + nw / 2 + 8, 244, lgfx::middle_left);
+    return d;
   }
+  cv.fillRect(0, 128, W, 68, kBg);
+  d.add(0, 128, W, 68);
+  cv.fillRoundRect(24, 132, W - 48, 14, 7, kCard);
+  int w = (int)((W - 48) * f);
+  if (w >= 14) cv.fillRoundRect(24, 132, w, 14, 7, kAccent);
+  snprintf(b, sizeof(b), "%d%%", (int)(f * 100));
+  text(cv, f24(), kFg, b, CX, 178);
+  return d;
 }
 
-// ---- 自動起動の前の画面（f = 経過の割合 0..1）
-inline void splash(Canvas &cv, const ui::Board &B, const Tile &t, float f, bool buttons) {
+// ---- 自動起動の前の画面（f = 経過の割合 0..1）。描き直した範囲を返す。
+// 最初のコマだけ全部描き、後は輪（棒）の伸びた分だけ描き足す（1.5 秒の間、毎コマ呼ばれる）
+inline Dirty splash(Canvas &cv, const ui::Board &B, const Tile &t, float f, bool buttons) {
   const int W = B.w, CX = B.w / 2;
-  cv.fillScreen(kBg);
+  static int drawn = 0;   // 描いてある輪の角度（棒は幅）
   if (f < 0) f = 0;
   if (f > 1) f = 1;
+  Dirty d;
+  d.full = shown() != kShownSplash;
+  shown() = kShownSplash;
   Tile plain = t;
   plain.badges = 0;
   if (B.round) {
     int R = B.w / 2;
-    cv.fillArc(CX, R, R - 12, R - 5, 0, 360, kCard);
-    if (f > 0) cv.fillArc(CX, R, R - 12, R - 5, -90, -90 + 360 * f, kAccent);
-    tile(cv, CX, 150, 120, plain, true);
-    cv.setFont(f28());
-    text(cv, f28(), kFg, fit(cv, t.name, 360), CX, 250);
-    text(cv, f20(), kAccent, tx::kSplashBoot, CX, 286);
-    text(cv, f16(), kDim, buttons ? tx::kSplashStayKeys : tx::kSplashStayTouch, CX, 350);
-    return;
+    if (d.full) {
+      cv.fillScreen(kBg);
+      ring(cv, CX, R, R - 12, R - 5, 0, 360, kCard);
+      tileFast(cv, CX, 150, 120, plain, true, 120, 0);
+      cv.setFont(f28());
+      text(cv, f28(), kFg, fit(cv, t.name, 360), CX, 250);
+      text(cv, f20(), kAccent, tx::kSplashBoot, CX, 286);
+      text(cv, f16(), kDim, buttons ? tx::kSplashStayKeys : tx::kSplashStayTouch, CX, 350);
+      drawn = 0;
+    }
+    int deg = (int)(360 * f);
+    if (deg > drawn) {
+      ring(cv, CX, R, R - 12, R - 5, drawn, deg, kAccent);
+      ui::Rect a = arcBox(CX, R, R - 12, R - 5, drawn, deg);
+      d.add(a.x, a.y, a.w, a.h);
+      drawn = deg;
+    }
+    return d;
   }
-  tile(cv, CX, 60, 72, plain, false);
-  cv.setFont(f24());
-  text(cv, f24(), kFg, fit(cv, t.name, W - 20), CX, 122);
-  text(cv, f16(), kAccent, tx::kSplashBoot, CX, 148);
-  cv.fillRoundRect(40, 172, W - 80, 8, 4, kCard);
+  if (d.full) {
+    cv.fillScreen(kBg);
+    tileFast(cv, CX, 60, 72, plain, false, 72, 0);
+    cv.setFont(f24());
+    text(cv, f24(), kFg, fit(cv, t.name, W - 20), CX, 122);
+    text(cv, f16(), kAccent, tx::kSplashBoot, CX, 148);
+    text(cv, f16(), kDim, buttons ? tx::kSplashStayKeys : tx::kSplashStayTouch, CX, 212);
+    cv.fillRoundRect(40, 172, W - 80, 8, 4, kCard);
+    drawn = 0;
+  }
   int w = (int)((W - 80) * f);
-  if (w >= 8) cv.fillRoundRect(40, 172, w, 8, 4, kAccent);
-  text(cv, f16(), kDim, buttons ? tx::kSplashStayKeys : tx::kSplashStayTouch, CX, 212);
+  if (w >= 8 && w > drawn) {
+    cv.fillRoundRect(40, 172, w, 8, 4, kAccent);
+    d.add(40, 172, w, 8);
+    drawn = w;
+  }
+  return d;
 }
 
 }  // namespace draw

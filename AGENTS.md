@@ -17,6 +17,7 @@
 - **StopWatch の IMU は画面に対して 90 度ずれて付いている。** 傾きを使うアプリは `M5.begin()` の直後に `M5.Imu.setAxisOrder(axis_y_pos, axis_x_neg, axis_z_pos)` を StopWatch だけで呼ぶ（CoreS3 は要らない）。詳しくは app-guide.md 2.1（2026-12-07 利用者の指摘・実測）。
 - **ホームのアイコン**は、何もしなくても出る（id から決まる色と名前の頭文字）。絵（32×32 の RGB565）や色を渡すなら、SD の `app.json`・目録の `icon`・`color`（app-guide.md 5.1）。
 - ランチャーの画面の文言は `src/strings.h` の 1 か所。直したら `tools/uishot` で全画面を描いて確かめる（font に無い字は □ になる。`uishot --check` が見つける）。
+- ランチャーの描く時間は、**実機の `perf`（USB シリアル）で測る**。host（`uishot --bench`）の時間は実機を表さない（2026-12-08 実測: host 28µs の画面が CoreS3 で 135ms）。実機で時間になるのは、PSRAM のスプライトへ書く画素・画面へ送る画素・flash の font をたどる量。画面を直すときは、変わった所だけ描いて送る・アイコンと font は作り置きを通す（design.md 18.6）。CPU は 80MHz のまま。
 - アプリには `shim/` の `launcher_shim.h`（と素材を使うなら `launcher_assets.h` ほか 3 本）を入れる。自分の OTA を持たない。
 - 機器へ書く前に、機器（MAC）・`fuser`・区画表を確かめる。`pio run -t upload` は使わない。nvs は動かさない。区画表を変える前に、全体のバックアップを取る。
 - 決まりや作り方が変わったら、app-guide.md とこのファイルを同じ PR で直す（読む人がいつも最新を読めるように）。
