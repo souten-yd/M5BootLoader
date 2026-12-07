@@ -40,9 +40,30 @@
 | 入力 | タッチ・2 つのキー（A 黄・B 青）。ランチャーと同じく短押し＝次・決定、長押し＝前・戻るにそろえると迷わない | タッチだけ。画面の下の帯を ボタン（前・次・決定・戻る）にする |
 | SD | 無い | マイクロ SD（SPI。**画面と同じバス**。4.3） |
 | 音 | ES8311・スピーカー（M5.Speaker）。32kHz で実績 | M5.Speaker。32kHz で実績 |
-| その他 | BMI270・振動 | BMI270 |
+| その他 | BMI270・振動。**IMU が画面に対して 90 度ずれて付いている**（下の 2.1。補正が要る） | BMI270（補正は要らない） |
 | 区画表（ランチャー入り） | `partitions/launcher_16MB.csv` | ランチャーが書き換える（アプリの env では `default_16MB.csv` でよい。書き込みはランチャーか rules.md の手順） |
 | アプリの領域 | 0x2E0000〜0xFF0000（約 13MB） | 0x2D0000〜0xFF0000（約 13MB） |
+
+### 2.1 StopWatch の IMU の向き（必ず補正する）
+
+StopWatch の BMI270 は、画面に対して時計回りに 90 度回った向きで付いている（2026-12-07 に実機で測定・利用者の指摘。M5Unified 0.2 系は StopWatch の軸を直さない）。補正しないと、12 時を上に持ったとき IMU の「上」が 3 時の方向になり、傾き・重力・振る操作が 90 度ずれる。
+
+| 持ち方（画面を自分に向けて立てる） | 補正前の生の値 (ax, ay) | 補正後 (ax, ay) |
+|---|---|---|
+| 12 時を真上 | (-0.92, +0.03) | (+0.03, +0.92) |
+| 3 時を真上 | (+0.03, +0.95) | (+0.95, -0.03) |
+
+補正の式は `x = ay`、`y = -ax`、`z = az`。補正後は CoreS3 と同じ「x＝画面の右、y＝画面の上、z＝手前」の軸になる。`setup()` で `M5.begin()` の直後に 1 度だけ呼べば、`getAccel`・`getGyro`・`getImuData` がすべて補正済みになる。
+
+```cpp
+#if defined(APP_BOARD_STOPWATCH)
+  M5.Imu.setAxisOrder(m5::IMU_Class::axis_y_pos, m5::IMU_Class::axis_x_neg, m5::IMU_Class::axis_z_pos);
+#endif
+```
+
+- CoreS3 では呼ばない（M5Unified が正しく直している）。
+- 自分で式を書いて直さない。軸の変換は上の 1 行に任せ、二重に直さない。
+- 傾きを使うアプリは、12 時を上・3 時を上の 2 つの持ち方で値を確かめる（6 章）。
 
 詳しい配線・電源は ChaosWatch の `docs/HARDWARE.md` が詳しい（StopWatch の画面の電源・音の電源の入れ方など）。
 
@@ -127,6 +148,9 @@ void setup() {
 #endif
   auto cfg = M5.config();
   M5.begin(cfg);
+#if defined(APP_BOARD_STOPWATCH)
+  M5.Imu.setAxisOrder(m5::IMU_Class::axis_y_pos, m5::IMU_Class::axis_x_neg, m5::IMU_Class::axis_z_pos);   // IMU の向きの補正（2.1）
+#endif
   launcher::assets::begin("myapp", kBuiltin, sizeof(kBuiltin) / sizeof(kBuiltin[0]));   // 道の順は自動（4 章）
   uint32_t n;
   if (launcher::assets::size("logo.bin", n)) { /* バッファを n で用意して */ launcher::assets::read("logo.bin", 0, buf, n); }
@@ -209,6 +233,7 @@ StopWatch は 2 → 3。途中の道が失敗したら（SD を抜いた・Wi-Fi
 - [ ] `grep -ac "CDLAUNCHER-SHIM:1" firmware.bin` が両方の像で 1 以上。
 - [ ] 素材の 3 つの道（本体・SD・ストリーミング）をそれぞれ確かめた（`[assets]` のログの `sd=`・`net=` と `lastRoute()`）。**どの道も無い状態**（SD 無し・Wi-Fi 無し）でも起動して遊べる。
 - [ ] 両機種の実機で、起動 → 遊ぶ → 戻る（`launcher::back()` とリセット）→ ランチャーの `slots` に版が出る、まで確かめた（rules.md 5 章）。
+- [ ] 傾きを使うなら、StopWatch で IMU の向きを補正した（2.1）。12 時を上・3 時を上で値を確かめた。
 - [ ] 鍵・Wi-Fi のパスワードがコード・ログ・コミットに無い。
 - [ ] README に、両機種の操作の割り当てと、素材の置き方を書いた。
 
