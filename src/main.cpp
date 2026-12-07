@@ -31,6 +31,7 @@
 #include "input_m5.h"
 #endif
 #include "installer.h"
+#include "instplan.h"
 #include "ptable.h"
 #include "sdcat.h"
 #include "sdlock.h"
@@ -765,11 +766,26 @@ Item mkInfo(const String &l1, const String &l2, uint16_t l2col = C_DIM) {   // �
   return i;
 }
 
+// 空きの計算用（valid だけ見る。台帳・SD は見ない）
+std::vector<instplan::Slot> planSlotsBare() {
+  std::vector<instplan::Slot> v;
+  for (auto &s : slots) {
+    instplan::Slot p;
+    p.off = s.off;
+    p.valid = s.valid;
+    v.push_back(p);
+  }
+  return v;
+}
 uint32_t freeTotal = 0, freeLargest = 0;
 void refreshFree() {
   ptable::Layout l;
   freeTotal = freeLargest = 0;
-  if (readLayout(l)) { freeTotal = ptable::totalFree(l); freeLargest = ptable::largestFree(l); }
+  if (readLayout(l)) {   // 中身の無い面は空きとして数える（入れるときに再利用する）
+    ptable::Layout e = instplan::reclaimEmpty(l, planSlotsBare(), -1);
+    freeTotal = ptable::totalFree(e);
+    freeLargest = ptable::largestFree(e);
+  }
 }
 
 View buildView() {
@@ -1091,6 +1107,21 @@ struct InstallReq {
   bool fromSd() const { return data != nullptr; }
 };
 
+// 場所を決めるための、面の一覧（instplan.h）。id = 入れようとしているアプリ（空なら、どのアプリでもない）
+std::vector<instplan::Slot> planSlots(const String &id) {
+  std::vector<instplan::Slot> v;
+  for (auto &s : slots) {
+    instplan::Slot p;
+    p.off = s.off;
+    p.valid = s.valid;
+    p.sameId = s.valid && s.id == id;
+    p.used = ledger::getU(ledger::useKey(s.off).c_str(), 0);
+    for (auto &a : sdApps) p.backed |= s.valid && s.known && s.id == a.id.c_str();
+    v.push_back(p);
+  }
+  return v;
+}
+
 void runInstall(const InstallReq &q) {
   const String &id = q.id;
   String why = batteryRefusal();
@@ -1098,36 +1129,36 @@ void runInstall(const InstallReq &q) {
   ptable::Layout cur;
   if (!readLayout(cur)) { setNotice(tx::kNtTableRead, true); return; }
   int act = actSlot(id);
-  ptable::Plan plan = ptable::planInstall(cur, act >= 0 ? (int64_t)slots[act].off : -1, q.size);
-  // 面が足りない: SD に元がある別のアプリを、最後に使った順の古い方から空ける（SD から戻せる。元が無いアプリは動かさない）
-  std::vector<uint32_t> victims;
+  int64_t oldOff = act >= 0 ? (int64_t)slots[act].off : -1;
+  // 場所を決める（instplan.h）: 中身の無い面は空きとして数える → 足りなければ、SD に元がある別のアプリを古い順に空ける
+  // （SD から戻せる。元が無いアプリは動かさない）。場所が決まらなければ、何も書かない
+  instplan::Decision dec = instplan::decide(cur, planSlots(id), oldOff, q.size, board::kHasSd);
+  ptable::Plan &plan = dec.plan;
+  const std::vector<uint32_t> &victims = dec.victims;
   String evicted;
-  if (plan.kind == ptable::Kind::Failed && board::kHasSd) {
-    std::vector<applru::Cand> cands;
-    for (auto &s : slots) {
-      if (!s.valid || s.id == id) continue;
-      bool backed = false;
-      for (auto &a : sdApps) backed |= s.known && s.id == a.id.c_str();
-      cands.push_back({s.off, ledger::getU(ledger::useKey(s.off).c_str(), 0), backed});
-    }
-    if (applru::chooseVictims(cur, act >= 0 ? (int64_t)slots[act].off : -1, q.size, cands, victims) && !victims.empty()) {
-      ptable::Layout reduced = cur;
-      for (uint32_t v : victims) reduced = ptable::withoutApp(reduced, v);
-      plan = ptable::planInstall(reduced, act >= 0 ? (int64_t)slots[act].off : -1, q.size);
-      for (uint32_t v : victims) {
-        int k = slotByOff(v);
-        evicted += (evicted.length() ? "、" : "") + (k >= 0 ? nameOfId(slots[k].id) : String("?"));
-      }
-      Serial.printf("[lru] make room: %u apps (%s)\n", (unsigned)victims.size(), evicted.c_str());
-    }
+  for (uint32_t v : victims) {
+    int k = slotByOff(v);
+    evicted += (evicted.length() ? "、" : "") + (k >= 0 ? nameOfId(slots[k].id) : String("?"));
   }
+  if (!victims.empty()) Serial.printf("[lru] make room: %u apps (%s)\n", (unsigned)victims.size(), evicted.c_str());
+  if (!dec.reclaimed.empty()) Serial.printf("[plan] empty partitions counted as free: %u\n", (unsigned)dec.reclaimed.size());
   if (plan.kind == ptable::Kind::Failed) {
     setResult(false, tx::kResNoSpace, noSpaceText(plan, q.name));
     pendingBoot = -1;
-    lastInstallMsg = "no space for " + id;
+    lastInstallMsg = "no space for " + id + " (need=" + String(plan.need) + " free total=" + String(plan.freeTotal) + " largest=" + String(plan.freeLargest) + ")";
     go(Screen::Result);
     return;
   }
+  std::string unsafe;
+  if (!instplan::safe(cur, dec, unsafe)) {   // 書く範囲が、残す面や固定の区画に重なるなら書かない（起きないはずの最後の関門）
+    lastInstallMsg = "install refused " + id + ": " + unsafe.c_str();
+    logErr(lastInstallMsg);
+    setResult(false, tx::kResInstallFailed, unsafe.c_str());
+    pendingBoot = -1;
+    go(Screen::Result);
+    return;
+  }
+  Serial.printf("[plan] %s write 0x%06X+0x%06X (%s)\n", id.c_str(), (unsigned)plan.off, (unsigned)plan.size, plan.kind == ptable::Kind::InPlace ? "in place" : "new partition");
   if (!q.fromSd() && !connectWifi()) return;
   ledger::put(ledger::partKey(plan.off).c_str(), "");   // 書き始めたら、前の名乗りは無効
   ledger::remove(ledger::shaKey(plan.off).c_str());
@@ -1184,6 +1215,12 @@ void runInstall(const InstallReq &q) {
   for (uint32_t v : victims) {   // 空けた区画の台帳を片づける（表から外れる）
     int k = slotByOff(v);
     if (k >= 0 && ledger::getU(ledger::offKey(slots[k].id).c_str(), ledger::kNone) == v) ledger::remove(ledger::offKey(slots[k].id).c_str());
+    ledger::put(ledger::partKey(v).c_str(), "");
+    ledger::remove(ledger::shaKey(v).c_str());
+    ledger::remove(ledger::useKey(v).c_str());
+    ledger::remove(confirmKey(v).c_str());
+  }
+  for (uint32_t v : dec.reclaimed) {   // 空きへ戻した、中身の無い面の台帳も片づける
     ledger::put(ledger::partKey(v).c_str(), "");
     ledger::remove(ledger::shaKey(v).c_str());
     ledger::remove(ledger::useKey(v).c_str());
@@ -1516,7 +1553,11 @@ void serialCommand(String line) {
     ptable::Layout l;
     if (readLayout(l, false)) {
       Serial.print(ptable::dump(l, "partition table (flash)").c_str());
-      Serial.printf("free total=%u largest=%u\n", ptable::totalFree(l), ptable::largestFree(l));
+      // gaps = 区画の間のすき間だけ。free = 中身の無い面（valid=0）も空きとして数えた値（入れるときはこちらで決める）
+      std::vector<uint32_t> empty;
+      ptable::Layout e = instplan::reclaimEmpty(l, planSlotsBare(), -1, &empty);
+      Serial.printf("free total=%u largest=%u (gaps total=%u largest=%u empty_parts=%u)\n", ptable::totalFree(e), ptable::largestFree(e), ptable::totalFree(l),
+                    ptable::largestFree(l), (unsigned)empty.size());
     }
   } else if (line == "ledger") {
     Serial.printf("try=%u ok=%u lastoff=0x%X auto=%d failed=%d ptv=%u\n", ledger::getU("try"), ledger::getU("ok"), ledger::lastOff(), cfg.autoStart, failedBoot, ledger::getU("ptv"));
@@ -1691,7 +1732,7 @@ void serialCommand(String line) {
     installer::invalidate(slots[i].off);
     ledger::put(ledger::partKey(slots[i].off).c_str(), "");
     scanSlots();
-    Serial.printf("erased ota_%d (image invalidated; partition kept)\n", i);
+    Serial.printf("erased ota_%d (image invalidated; its space counts as free and is reused by the next install)\n", i);
 #if defined(BOARD_CORES3)
   } else if (line.startsWith("install ") || line.startsWith("boot ")) {
     bool inst = line.startsWith("install ");
