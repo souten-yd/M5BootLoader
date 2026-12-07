@@ -1176,6 +1176,18 @@ std::vector<instplan::Slot> planSlots(const String &id) {
   return v;
 }
 
+// 表から外れる面（空けた面・空きへ戻した中身の無い面）の台帳を片づける
+void forgetSlots(const std::vector<uint32_t> &offs) {
+  for (uint32_t v : offs) {
+    int k = slotByOff(v);
+    if (k >= 0 && slots[k].valid && ledger::getU(ledger::offKey(slots[k].id).c_str(), ledger::kNone) == v) ledger::remove(ledger::offKey(slots[k].id).c_str());
+    ledger::put(ledger::partKey(v).c_str(), "");
+    ledger::remove(ledger::shaKey(v).c_str());
+    ledger::remove(ledger::useKey(v).c_str());
+    ledger::remove(confirmKey(v).c_str());
+  }
+}
+
 void runInstall(const InstallReq &q) {
   const String &id = q.id;
   String why = batteryRefusal();
@@ -1266,20 +1278,8 @@ void runInstall(const InstallReq &q) {
   if (!q.fromSd()) { sendDiag(); ctl::wifiOff(); }
   if (q.sha.length()) ledger::put(ledger::shaKey(plan.off).c_str(), q.sha);
   ledger::touch(plan.off);
-  for (uint32_t v : victims) {   // 空けた区画の台帳を片づける（表から外れる）
-    int k = slotByOff(v);
-    if (k >= 0 && ledger::getU(ledger::offKey(slots[k].id).c_str(), ledger::kNone) == v) ledger::remove(ledger::offKey(slots[k].id).c_str());
-    ledger::put(ledger::partKey(v).c_str(), "");
-    ledger::remove(ledger::shaKey(v).c_str());
-    ledger::remove(ledger::useKey(v).c_str());
-    ledger::remove(confirmKey(v).c_str());
-  }
-  for (uint32_t v : dec.reclaimed) {   // 空きへ戻した、中身の無い面の台帳も片づける
-    ledger::put(ledger::partKey(v).c_str(), "");
-    ledger::remove(ledger::shaKey(v).c_str());
-    ledger::remove(ledger::useKey(v).c_str());
-    ledger::remove(confirmKey(v).c_str());
-  }
+  forgetSlots(victims);         // 空けた区画の台帳を片づける（表から外れる）
+  forgetSlots(dec.reclaimed);   // 空きへ戻した、中身の無い面の台帳も片づける
   ledger::put("pend", id + "|" + q.version + "|" + String((uint32_t)plan.off) + "|" + String(plan.removesOld ? (uint32_t)plan.oldOff : 0u) + "|");
   ledger::put("res", String("1|") + tx::kResInstalled + "|" + tf(tx::kResInstalledFmt, q.name.c_str(), q.version.c_str(), hex6(plan.off).c_str()) + (evicted.length() ? tf(tx::kResEvictedFmt, evicted.c_str()) : String("")) + "|" + String((uint32_t)plan.off));
   if (q.bootAfter) ledger::put("bga", id);   // 再起動したら、そのまま起動する
@@ -1456,13 +1456,15 @@ String rejectText(selfupd::Reject j) {
   }
   return tx::kRjNotImage;
 }
-void selfFail(const String &why) {
-  lastInstallMsg = "selfupdate failed: " + why;
+// 失敗の結果の画面。USB シリアルの selfupdate run は lastInstallMsg（画面の文＋detail）を ERR の後に出す
+void selfFailTitled(const String &title, const String &text, const String &detail = "") {
+  lastInstallMsg = "selfupdate failed: " + text + (detail.length() ? " (" + detail + ")" : String(""));
   logErr(lastInstallMsg);
-  setResult(false, tx::kResSelfFailed, tf(tx::kResSelfFailFmt, LAUNCHER_VERSION, why.c_str()));
+  setResult(false, title, text);
   pendingBoot = -1;
   go(Screen::Result);
 }
+void selfFail(const String &why, const String &detail = "") { selfFailTitled(tx::kResSelfFailed, tf(tx::kResSelfFailFmt, LAUNCHER_VERSION, why.c_str()), detail); }
 void selfProgressCb(float f) {
   static int lastPct = -1;
   int pct = (int)(f * 100);
@@ -1487,38 +1489,42 @@ void selfUpdateRun(bool force, selfupd::Stop stop) {
   selfupd::Reject rj = selfupd::checkOffer(o, LAUNCHER_BOARD, LAUNCHER_VERSION, fac->size, force);
   if (rj != selfupd::Reject::Ok) { selfFail(rejectText(rj)); return; }
   String why = batteryRefusal();
-  if (why.length()) { setNotice(why, true); go(Screen::Menu); return; }
+  if (why.length()) { selfFail(why); return; }
   ptable::Layout lay;
   if (!readLayout(lay)) { selfFail(tx::kNtTableRead); return; }
-  // 写しの面: 中身の無い ota の面で入るものがあれば借りる（区画表を書かない）。無ければ空きに新しい区画（余裕なし）を足す
+  // 写しの面の場所は、アプリの導入と同じ部品で決める（instplan.h）: 中身の無い面は空きとして数える → 足りなければ（SD のある機種）
+  // SD に元があるアプリを古い順に空ける → それでも入らなければ「次のどれかを削除すると入ります」。写しはどのアプリでもない（id は空・今の面なし）
+  instplan::Decision dec = instplan::decide(lay, planSlots(""), -1, o.size, board::kHasSd);
+  ptable::Plan &plan = dec.plan;
+  String evicted;
+  for (uint32_t v : dec.victims) {
+    int k = slotByOff(v);
+    evicted += (evicted.length() ? "、" : "") + (k >= 0 ? nameOfId(slots[k].id) : String("?"));
+  }
+  String space = String("need=") + plan.need + " free=" + plan.freeTotal + " largest=" + plan.freeLargest;
+  if (plan.kind != ptable::Kind::NewPart) {
+    selfFailTitled(tx::kResNoSpace, noSpaceText(plan, tx::kSelfName), space);
+    return;
+  }
+  std::string unsafe;
+  if (!instplan::safe(lay, dec, unsafe)) { selfFail(unsafe.c_str()); return; }
+  if (!dec.victims.empty()) Serial.printf("[lru] make room for launcher: %u apps (%s)\n", (unsigned)dec.victims.size(), evicted.c_str());
+  if (!dec.reclaimed.empty()) Serial.printf("[plan] empty partitions counted as free: %u\n", (unsigned)dec.reclaimed.size());
   selfupd::Rec r;
   r.ph = selfupd::Phase::Staged;
   r.size = o.size;
   r.sha = o.sha256;
   r.ver = o.version;
   r.from = LAUNCHER_VERSION;
-  ptable::Plan plan;
-  for (auto &s : slots)
-    if (!s.valid && s.size >= o.size && (!r.off || s.size < r.part)) { r.off = s.off; r.part = s.size; }
-  if (r.off) {
-    r.tmp = false;
-  } else {
-    plan = ptable::planInstall(lay, -1, o.size, 0);
-    if (plan.kind != ptable::Kind::NewPart) {
-      setResult(false, tx::kResNoSpace, noSpaceText(plan, tx::kSelfName));
-      pendingBoot = -1;
-      go(Screen::Result);
-      return;
-    }
-    r.off = plan.off;
-    r.part = plan.size;
-    r.tmp = true;
-  }
-  if (!connectWifi()) { go(Screen::Menu); return; }
+  r.off = plan.off;
+  r.part = plan.size;
+  r.tmp = true;   // 写しは必ず新しい区画（終わったら表から外す）
+  if (!connectWifi()) { selfFail(noticeErr.length() ? noticeErr : String(tx::kNtWifiFail)); return; }
   if (stop != selfupd::Stop::None) ledger::put("sus", selfupd::stopName(stop));
   else ledger::remove("sus");
-  Serial.printf("[self] staging %s off=0x%06X part=0x%06X size=%u ver=%s\n", r.tmp ? "new" : "borrow", (unsigned)r.off, (unsigned)r.part, (unsigned)r.size, r.ver.c_str());
+  Serial.printf("[self] staging off=0x%06X part=0x%06X size=%u ver=%s %s\n", (unsigned)r.off, (unsigned)r.part, (unsigned)r.size, r.ver.c_str(), space.c_str());
   selfRecSave(r);   // 書く前に記録（途中で切れたら、次の起動で取りやめる）
+  if (evicted.length()) ledger::put("sue", evicted); else ledger::remove("sue");   // 結果の画面に出す「外したアプリ」
   ledger::put(ledger::partKey(r.off).c_str(), "");
   ledger::remove(ledger::shaKey(r.off).c_str());
   ledger::remove(confirmKey(r.off).c_str());
@@ -1538,22 +1544,20 @@ void selfUpdateRun(bool force, selfupd::Stop stop) {
   if (!err.isEmpty()) {
     selfRecSave(selfupd::Rec());
     ledger::remove("sus");
+    ledger::remove("sue");
     selfFail(err);
     return;
   }
   selfMaybeStop(selfupd::Stop::Download);
-  if (r.tmp) {   // 写しの区画を表に載せて再起動（戻らない）。続きは selfUpdateOnBoot
-    if (!applyTable(lay, plan.next, false)) {
-      installer::invalidate(r.off);
-      selfRecSave(selfupd::Rec());
-      ledger::remove("sus");
-      selfFail(tx::kResTableFailed);
-    }
-    return;
+  // 空けた面・空きへ戻した中身の無い面の台帳を片づけ、写しの区画を表に載せて再起動（戻らない）。続きは selfUpdateOnBoot
+  forgetSlots(dec.victims);
+  forgetSlots(dec.reclaimed);
+  if (!applyTable(lay, plan.next, false)) {
+    installer::invalidate(r.off);
+    selfRecSave(selfupd::Rec());
+    ledger::remove("sus");
+    selfFail(tx::kResTableFailed);
   }
-  Serial.println("[self] staged: restarting");
-  delay(100);
-  esp_restart();
 }
 
 // setup の最初（画面・電源の部品の前）。写しで動いているときだけ、起動の回数を数えて、落ち続けるなら factory へ戻す
@@ -1615,16 +1619,23 @@ void selfUpdateOnBoot() {
     Serial.printf("[self] running=%d inTable=%d stagingOk=%d factoryNew=%d power=%d -> %s\n", (int)f.running, f.inTable, f.stagingOk, f.factoryNew, f.powerOk, selfupd::actName(s.act));
     switch (s.act) {
       case selfupd::Act::None: return;
-      case selfupd::Act::Forget:
+      case selfupd::Act::Forget: {
         selfRecSave(selfupd::Rec());
         ledger::remove("sus");
-        ledger::put("res", String("0|") + tx::kResSelfFailed + "|" + tf(tx::kResSelfFailFmt, LAUNCHER_VERSION, tx::kSelfInterrupted) + "|-1");
+        String ev = ledger::get("sue");   // 空けたアプリは、写しを書き始めた時点で消えている（SD から入れ直せる）
+        ledger::remove("sue");
+        ledger::put("res", String("0|") + tx::kResSelfFailed + "|" + tf(tx::kResSelfFailFmt, LAUNCHER_VERSION, tx::kSelfInterrupted) +
+                               (ev.length() ? tf(tx::kResEvictedFmt, ev.c_str()) : String("")) + "|-1");
         return;
+      }
       case selfupd::Act::Finish: {
         if (f.inTable && !r.tmp) installer::invalidate(r.off);   // 借りた面は空へ戻す（表には残す）
         selfRecSave(selfupd::Rec());
         ledger::remove("sus");
         String body = s.ok ? tf(tx::kResSelfOkFmt, LAUNCHER_VERSION) : tf(tx::kResSelfFailFmt, LAUNCHER_VERSION, tx::kSelfAborted);
+        String ev = ledger::get("sue");
+        if (ev.length()) body += tf(tx::kResEvictedFmt, ev.c_str());
+        ledger::remove("sue");
         ledger::put("res", String(s.ok ? "1|" : "0|") + (s.ok ? tx::kResSelfOk : tx::kResSelfFailed) + "|" + body + "|-1");
         lastInstallMsg = s.ok ? String("selfupdate ok ") + LAUNCHER_VERSION : String("selfupdate aborted");
         return;
@@ -2150,7 +2161,7 @@ void serialCommand(String line) {
     Serial.println("RUNNING");
     Serial.flush();
     selfUpdateRun(force, stop);   // 成功すると再起動して戻らない
-    Serial.println("ERR " + (lastInstallMsg.startsWith("selfupdate failed") ? lastInstallMsg : noticeErr));
+    Serial.println("ERR " + (lastInstallMsg.startsWith("selfupdate failed") ? lastInstallMsg : (noticeErr.length() ? noticeErr : String("unknown"))));
   } else if (line.startsWith("erase ")) {
     int i = line.substring(6).toInt();
     if (i < 0 || i >= (int)slots.size()) { Serial.println("bad slot"); return; }

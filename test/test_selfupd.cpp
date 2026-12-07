@@ -8,6 +8,7 @@
 #include <vector>
 #include "check.h"
 #include "../src/selfupd.h"
+#include "../src/instplan.h"
 using namespace selfupd;
 
 // ---------------------------------------------------------------- 機器の模型
@@ -314,6 +315,50 @@ int main() {
     CHECK(!parseMark("Stop|0.4|", 9, mk));     // 大文字は機種名に使わない
     CHECK(!parseMark("stopwatch|", 10, mk));
     CHECK(parseMark("stopwatch|0.4.1|xyz", 19, mk) && mk.board == "stopwatch" && mk.ver == "0.4.1");
+  }
+
+  SECTION("写しの場所: 空きが無く、SD に元があるアプリを LRU で外して置く（CoreS3 の実機の配置に近い形）");
+  {
+    // CoreS3: アプリの領域 0x2D0000〜0xFF0000。すき間は 2MB と 1.7MB（合計 3.7MB）で、2.5MB の写し（余裕込み 3.2MB）は入らない
+    ptable::Layout l;
+    l.area = {0x2D0000, 0xFF0000};
+    auto ent = [](uint8_t type, uint8_t sub, uint32_t off, uint32_t size) { ptable::Entry e; e.type = type; e.subtype = sub; e.offset = off; e.size = size; return e; };
+    l.fixed = {ent(1, 0x02, 0x9000, 0x5000), ent(1, 0x00, 0xe000, 0x2000), ent(0, 0x00, 0x10000, 0x2C0000), ent(1, 0x03, 0xFF0000, 0x10000)};
+    l.apps = {ent(0, 0x10, 0x2D0000, 0x300000), ent(0, 0x11, 0x7D0000, 0x300000), ent(0, 0x12, 0xAD0000, 0x280000), ent(0, 0x13, 0xF00000, 0xF0000)};
+    const uint32_t img = 2515088;   // CoreS3 の firmware.bin の大きさ
+    CHECK(ptable::largestFree(l) == 0x200000);
+    //            off       valid  sameId used backed
+    std::vector<instplan::Slot> sl = {{0x2D0000, true, false, 5, true},    // 新しめ・SD にある
+                                      {0x7D0000, true, false, 0, false},   // 一番古いが SD に無い（コンパニオンなど）: 外さない
+                                      {0xAD0000, true, false, 1, true},    // SD にあり一番古い: 外す
+                                      {0xF00000, true, false, 9, true}};
+    instplan::Decision d = instplan::decide(l, sl, -1, img, true);
+    CHECK(d.plan.kind == ptable::Kind::NewPart);
+    CHECK(d.victims.size() == 1 && d.victims[0] == 0xAD0000);
+    CHECK(d.plan.off == 0xAD0000 && d.plan.size >= img);
+    std::string why;
+    CHECK(instplan::safe(l, d, why));
+    CHECK(!instplan::has(d.victims, 0x7D0000) && !instplan::has(d.victims, 0x2D0000));
+    // 表に載せた後の写しの面で、判断が切り替えへ進む（記録の面の大きさ ≥ 像）
+    Rec r; r.ph = Phase::Staged; r.off = d.plan.off; r.size = img; r.part = d.plan.size; r.tmp = true; r.sha = kSha; r.ver = "0.4.2";
+    Rec back;
+    CHECK(decode(encode(r), back));
+    Facts f; f.running = Running::Factory; f.inTable = true; f.stagingOk = true; f.powerOk = true;
+    CHECK(decide(back, f).act == Act::SwitchToStaging);
+    // SD の無い機種（LRU を使わない）: 入らない。何も書かない。「次のどれかを削除すると入ります」の候補がある
+    instplan::Decision n = instplan::decide(l, sl, -1, img, false);
+    CHECK(n.plan.kind == ptable::Kind::Failed && n.writes().empty() && !n.plan.hints.empty());
+    CHECK(n.plan.freeTotal == 0x200000 + 0x1B0000 && n.plan.freeLargest == 0x200000 && n.plan.need >= img);
+    // SD に元があるアプリが無い: LRU でも入らない
+    std::vector<instplan::Slot> nb = sl;
+    for (auto &x : nb) x.backed = false;
+    CHECK(instplan::decide(l, nb, -1, img, true).plan.kind == ptable::Kind::Failed);
+    // 中身の無い面は、LRU より先に空きとして数える（アプリを外さない）
+    std::vector<instplan::Slot> em = sl;
+    em[2].valid = false;
+    instplan::Decision e = instplan::decide(l, em, -1, img, true);
+    CHECK(e.plan.kind == ptable::Kind::NewPart && e.victims.empty() && e.reclaimed.size() == 1 && e.plan.off == 0xAD0000);
+    CHECK(instplan::safe(l, e, why));
   }
 
   SECTION("止める段の名前");
