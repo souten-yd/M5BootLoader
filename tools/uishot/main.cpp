@@ -3,6 +3,7 @@
 //   描く:   build/uishot/uishot <出力先の dir> [接頭辞（既定 after）]     → <接頭辞>_<機種>_<番号>_<名前>.png（StopWatch 466×466・CoreS3 320×240）
 //   確かめ: build/uishot/uishot --check    丸い画面の円の外に描いていないか・文言の表に font に無い字（□ になる字）が無いか（ctest の uishot_check。リポジトリの直下で）
 //           ＋ 部分だけ描き直したコマ（滑りの途中・分の変わり目・押した手応え・選択の移動・進み具合）が、全部描いたコマと 1 画素も違わないか
+//           ＋ 帯ごとに描いた絵（CoreS3 の実機の方式）が、全画面へ 1 回で描いた絵と 1 画素も違わないか・帯の外へ書いていないか
 //           ＋ RAM に写した font（src/fastfont.h）の字が、元の font と 1 画素も違わないか
 //   測る:   build/uishot/uishot --bench    1 コマの仕事の量（スプライトへ書く画素・画面へ送る画素・font をたどる量・アイコンを描き直す数）と host の時間。
 //           host の時間は実機の時間を表さない（PC はメモリも flash も速い。2026-12-08 CoreS3 実測: host 28µs の画面が実機 135ms）。
@@ -430,6 +431,33 @@ static int fontChecks() {
   return fail;
 }
 
+// 帯ごとに描く方式（CoreS3 の実機。src/main.cpp の paint）: 内蔵 RAM の帯 1 本へ、切り抜きを合わせて同じ描画を帯の数だけ走らせる。
+// その絵が、全画面のスプライトへ 1 回で描いた絵と 1 画素も違わないこと（帯の外へ書いていないことも、前後の番兵で確かめる）
+static int stripCheck(const Scene &sc, bool cores3) {
+  const int W = B->w, H = B->h, ROWS = 80, GUARD = 64;
+  fresh();
+  sc.render();
+  auto want = grab();
+  std::vector<uint16_t> buf(W * ROWS + 2 * GUARD, 0xA55A), got(W * H, 0);
+  int bad = 0;
+  for (int ys = 0; ys < H; ys += ROWS) {
+    int rows = std::min(ROWS, H - ys);
+    std::fill(buf.begin(), buf.end(), 0xA55A);
+    cv.setBuffer((uint8_t *)(buf.data() + GUARD) - (ptrdiff_t)ys * W * 2, W, H, 16);
+    cv.setClipRect(0, ys, W, rows);
+    fresh();
+    sc.render();
+    for (int i = 0; i < GUARD; i++) bad += buf[i] != 0xA55A;
+    for (size_t i = GUARD + (size_t)W * rows; i < buf.size(); i++) bad += buf[i] != 0xA55A;
+    memcpy(got.data() + ys * W, buf.data() + GUARD, (size_t)W * rows * 2);
+  }
+  int d = 0;
+  for (int i = 0; i < W * H; i++) d += got[i] != want[i];
+  setBoard(cores3);   // 全画面のスプライトへ戻す
+  if (d || bad) printf("FAIL %s %s: 帯ごとに描いた絵が全画面の絵と %d 画素ちがう・帯の外へ %d 語書いた\n", B->name, sc.name.c_str(), d, bad);
+  return (d || bad) ? 1 : 0;
+}
+
 // ---- 1 コマの仕事の量（--bench）
 struct Work {
   const char *name;
@@ -518,6 +546,7 @@ int main(int argc, char **argv) {
       if (check) {
         int bad = outsideCircle();
         if (bad) { fail++; printf("FAIL %s %s: 円の外に %d 画素\n", B->name, sc.name.c_str(), bad); }
+        fail += stripCheck(sc, b == 1);
         continue;
       }
       std::string path = dir + "/" + prefix + "_" + B->name + "_" + sc.name + ".png";

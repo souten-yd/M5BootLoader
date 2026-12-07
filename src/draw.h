@@ -387,13 +387,15 @@ inline void blit(Canvas &dst, const Canvas &src, int S, int cx, int cy, int s) {
   const uint16_t *sb = (const uint16_t *)src.getBuffer();
   uint16_t *db = (uint16_t *)dst.getBuffer();
   if (!sb || !db) return;
-  const int W = dst.width(), H = dst.height();
+  const int W = dst.width();
+  int32_t cl, ct, cw, ch;   // 切り抜きの範囲の外へは書かない（帯ごとに描く機種は、帯の外にメモリが無い）
+  dst.getClipRect(&cl, &ct, &cw, &ch);
   int x0 = cx - s / 2, y0 = cy - s / 2;
   uint32_t step = ((uint32_t)S << 16) / (uint32_t)s;
-  int k0 = x0 < 0 ? -x0 : 0, k1 = x0 + s > W ? W - x0 : s;
+  int k0 = x0 < cl ? cl - x0 : 0, k1 = x0 + s > cl + cw ? cl + cw - x0 : s;
   for (int i = 0; i < s; i++) {
     int y = y0 + i;
-    if (y < 0 || y >= H) continue;
+    if (y < ct || y >= ct + ch) continue;
     const uint16_t *sr = sb + (((uint32_t)i * step) >> 16) * S;
     uint16_t *dr = db + y * W + x0;
     uint32_t fx = (uint32_t)k0 * step;

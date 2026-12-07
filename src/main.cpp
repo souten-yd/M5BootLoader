@@ -486,18 +486,40 @@ bool syncTime(String &how) {
 }
 
 // ------------------------------------------------------------ 描く（絵の中身は draw.h。ここは機器の状態を集めて渡すだけ）
+// 描く間だけ CPU を 240MHz に上げ、終わったら 80MHz に戻す（2026-12-08 司令塔の判断。止まっている間は 80MHz のまま＝電池）。
+// 上げるのは描画の入口（render ほか）。戻すのは loop() の先頭（滑りの途中は戻さない）と、長い処理に入る前の showProgress の終わり
+bool cpuBoosted = false;
+void cpuFast() {
+  if (!cpuBoosted) { setCpuFrequencyMhz(240); cpuBoosted = true; }
+}
+void cpuSlow() {
+  if (cpuBoosted) { setCpuFrequencyMhz(80); cpuBoosted = false; }
+}
+// 帯ごとに描く方式（CoreS3）。画面のスプライトを PSRAM に置くと、書くだけで遅い（2026-12-08 実測: 320×240 の塗りつぶしだけで 37ms。
+// 56px のアイコン 1 つを写すのに 5ms）。内蔵 RAM に全画面（150KB）は置けないので、内蔵 RAM の帯（320×80・51KB）を 1 本だけ持ち、
+// 画面を上から帯ごとに「同じ描画をもう一度走らせて → 送る」。cv は全画面の大きさのまま、切り抜きを帯に合わせ、メモリの先頭を帯の分だけずらす
+// （帯の外へは切り抜きで書かれない）。一部だけ直すときも、その範囲を含む帯だけ同じように描いて送る（前の絵は持っていない）。
+// strip が無い（StopWatch・確保できなかった）ときは、PSRAM の全画面のスプライトに描く従来の方式
+uint8_t *strip = nullptr;
+constexpr int kStripRows = 80;
+void bindStrip(int y0, int rows) {
+  cv.setBuffer(strip - (ptrdiff_t)y0 * B.w * 2, B.w, B.h, 16);
+  cv.setClipRect(0, y0, B.w, rows);
+}
 // 画面への転送は SD と同じ SPI バスを使う。SD を触る区間と直列にする（sdlock.h）
-void pushScreen() {
+void pushScreen() {   // 全画面のスプライトのときだけ使う
   sdlock::Guard g;
   cv.pushSprite(0, 0);
 }
 // 画面の一部（帯）だけを送る。送る量が 1 コマの時間を決めるので、変わった所だけにする
-// （StopWatch のパネルは偶数の位置・幅でしか受け取らないが、M5GFX のフレームバッファが偶数へ広げて送る）
+// （StopWatch のパネルは偶数の位置・幅でしか受け取らない。偶数へ広げる。M5GFX のフレームバッファも偶数へ広げて送る）
 void pushRect(int x, int y, int w, int h) {
   if (x < 0) { w += x; x = 0; }
   if (y < 0) { h += y; y = 0; }
-  x &= ~1; y &= ~1;
-  w = (w + 2) & ~1; h = (h + 2) & ~1;
+  if (B.round) {
+    x &= ~1; y &= ~1;
+    w = (w + 2) & ~1; h = (h + 2) & ~1;
+  }
   if (x + w > B.w) w = B.w - x;
   if (y + h > B.h) h = B.h - y;
   if (w <= 0 || h <= 0) return;
@@ -505,6 +527,21 @@ void pushRect(int x, int y, int w, int h) {
   M5.Display.setClipRect(x, y, w, h);
   cv.pushSprite(0, 0);
   M5.Display.clearClipRect();
+}
+// 帯ごとに描く方式: 範囲 (x, y, w, h) を含む帯を、fn（画面を全部描く関数）で描いて送る。push = false なら描くだけ（計測用）
+template <typename F>
+void paint(int x, int y, int w, int h, F fn, bool push = true) {
+  if (x < 0) { w += x; x = 0; }
+  if (y < 0) { h += y; y = 0; }
+  if (x + w > B.w) w = B.w - x;
+  if (y + h > B.h) h = B.h - y;
+  for (int ys = y; ys < y + h; ys += kStripRows) {
+    int rows = min(kStripRows, y + h - ys);
+    bindStrip(ys, rows);
+    draw::shown() = draw::kShownNone;   // 前の絵は無い。必ず全部描かせる
+    fn();
+    if (push) pushRect(x, ys, w, rows);
+  }
 }
 std::string S(const String &s) { return std::string(s.c_str()); }
 String tf(const char *fmt, ...) {   // 文言の表（strings.h）の %s・%d を埋める
@@ -552,16 +589,21 @@ draw::Status status() {
 }
 
 const draw::Caps kCaps = {board::kHasButtons, board::kHasBar, board::kHasPinnedRow};
+bool reader_barOn() {
+#if defined(BOARD_CORES3)
+  return reader.barOn;
+#else
+  return false;
+#endif
+}
 
 bool fullNext = false;   // 次の描画は必ず全部（知らせを消した直後など、部分だけでは古い表示が残るとき）
 void pushDirty(const draw::Dirty &d) {
   if (d.full) { pushScreen(); return; }
   for (int i = 0; i < d.n; i++) pushRect(d.r[i].x, d.r[i].y, d.r[i].w, d.r[i].h);
 }
-void compose() {   // スプライトへ全部描く（転送はしない）
+void composeCore() {   // 今の画面を全部描く
   draw::Status st = status();
-  fullNext = false;
-  draw::shown() = draw::kShownNone;   // ホームも必ず全部描く
   switch (view.kind) {
     case draw::Kind::Clock: curCells = draw::clock(cv, B, kCaps, view, nav, st); break;
     case draw::Kind::Home:
@@ -571,13 +613,38 @@ void compose() {   // スプライトへ全部描く（転送はしない）
     default: curCells = draw::list(cv, B, kCaps, view, nav, st); break;
   }
 }
-void render() {
-  compose();
+void compose() {   // 描くだけ（転送はしない。計測用）
+  fullNext = false;
+  if (strip) { paint(0, 0, B.w, B.h, composeCore, false); return; }
+  draw::shown() = draw::kShownNone;   // ホームも必ず全部描く
+  composeCore();
+}
+void render() {   // 全部描いて送る
+  cpuFast();
+  fullNext = false;
+  if (strip) { paint(0, 0, B.w, B.h, composeCore); return; }
+  draw::shown() = draw::kShownNone;
+  composeCore();
   pushScreen();
 }
 // ホームの一部だけを描いて送る（parts は draw::Part の組）。滑りの途中・分の変わり目・押した手応えに使う
 void renderHome(unsigned parts, int onlyItem = -1) {
   if (view.kind != draw::Kind::Home || fullNext || draw::shown() != (B.round ? draw::kShownCarousel : draw::kShownGrid)) { render(); return; }
+  cpuFast();
+  if (strip) {   // 帯ごとに描く方式: 変わる範囲だけ、全部描く関数で描き直す
+    if (B.round) { render(); return; }
+    if (onlyItem >= 0) {
+      ui::Rect r = {0, 0, 0, 0};
+      for (auto &c : homeCells)
+        if (c.item == onlyItem) r = c.r;
+      if (r.w > 0) paint(r.x, r.y, r.w, r.h, composeCore);
+    } else if (parts == draw::kTop) {
+      paint(0, 0, B.w, ui::kGridTop, composeCore);
+    } else {
+      render();
+    }
+    return;
+  }
   draw::Status st = status();
   if (B.round) {
     homeIcons = draw::homeCarousel(cv, B, view, home, st, parts);
@@ -603,15 +670,44 @@ void renderMove(int oldFocus, int oldTop) {
   bool listShown = draw::shown() == draw::kShownList || draw::shown() == draw::kShownClock;
   if (view.kind == draw::Kind::Home || nav.top != oldTop || curCells.empty() || fullNext || !listShown) { render(); return; }
   if (nav.focus == oldFocus) return;
-  int y0 = 0, y1 = 0;
+  cpuFast();
+  int y0 = B.h, y1 = 0;
+  if (strip) {
+    for (auto &c : curCells)
+      if (c.item == oldFocus || c.item == nav.focus) { y0 = min(y0, c.r.y); y1 = max(y1, c.r.y + c.r.h); }
+    if (y1 > y0) paint(0, y0, B.w, y1 - y0, composeCore);
+    else render();
+    return;
+  }
   draw::rowsOnly(cv, B, view, curCells, nav.focus, oldFocus, nav.focus, y0, y1);
   if (y1 > y0) pushRect(0, y0, B.w, y1 - y0);
   else render();
 }
+// 下の帯（CoreS3）の押し色だけを描き直す
+void renderBar() {
+  if (draw::shown() != draw::kShownList || !reader_barOn() || fullNext || B.barH <= 0) { render(); return; }
+  cpuFast();
+  if (strip) { paint(0, B.h - B.barH, B.w, B.barH, composeCore); return; }
+  cv.fillRect(0, B.h - B.barH, B.w, B.barH, draw::kBg);
+  draw::bar(cv, B, status());
+  pushRect(0, B.h - B.barH, B.w, B.barH);
+}
 
 // 長い処理の途中経過（描画だけ。入力は受けない）
 void showProgress(const String &title, const String &line, float frac = -1) {
-  pushDirty(draw::progress(cv, B, S(title), S(line), frac));
+  cpuFast();
+  if (strip) {   // 帯ごとに描く方式: 同じ題・同じ行で割合だけ進んだときは、棒と数字の範囲だけ
+    static String lastTitle, lastLine;
+    static float last = -1;
+    bool same = !B.round && draw::shown() == draw::kShownProgress && lastTitle == title && lastLine == line && frac >= 0 && last >= 0 && frac >= last;
+    lastTitle = title; lastLine = line; last = frac;
+    auto fn = [&] { draw::progress(cv, B, S(title), S(line), frac); };
+    if (same) paint(0, 128, B.w, 68, fn);
+    else paint(0, 0, B.w, B.h, fn);
+  } else {
+    pushDirty(draw::progress(cv, B, S(title), S(line), frac));
+  }
+  cpuSlow();   // この後は長い処理（Wi-Fi・書き込み）。80MHz で進める
 }
 void progressCb(float f) {
   static int lastPct = -1;
@@ -1481,33 +1577,53 @@ void serialCommand(String line) {
   } else if (line == "diag") {
     Serial.println(buildDiag());
   } else if (line == "perf") {
-    // 今の画面を 10 回描いて、スプライトへ描く時間（compose）と画面へ送る時間（push）を出す（画面の変更の前後を比べる）。
-    // 1 行目は画面を全部描き直すコマ。続く行は内訳と、部分だけ描き直すコマ（ホームの滑りの途中など。操作の途中はこちらが 1 コマの時間）
+    // 今の画面を描く時間を出す（画面の変更の前後を比べる）。描くときと同じく CPU を 240MHz に上げて測る。
+    //   screen: 全部描き直すコマ。compose = 描くだけ・push = 送るだけ・frame = 実際の 1 コマ（render）
+    //   cpu: 80⇔240MHz の切り替えの時間と、80MHz のままで描いたときの compose
+    //   parts: 内訳。work: 仕事の量。slide / press / minute / move / progress: 部分だけ描き直すコマ（操作の途中の 1 コマ）
     auto avg = [](uint32_t a, uint32_t b, int n) { return (unsigned)((b - a) / n); };
+    cpuSlow();
+    uint32_t u0 = micros();
+    cpuFast();
+    uint32_t u1 = micros();
+    cpuSlow();
+    uint32_t u2 = micros();
     compose();   // 作り置き（font・アイコン）を温める
+    uint32_t u3 = micros();
+    for (int i = 0; i < 3; i++) compose();
+    uint32_t u4 = micros();
+    cpuFast();
     fastfont::Stats f0 = fastfont::stats();
     draw::TileStats ts0 = draw::tileStats();
     uint32_t t0 = micros();
     for (int i = 0; i < 10; i++) compose();
     uint32_t t1 = micros();
-    for (int i = 0; i < 10; i++) pushScreen();
-    uint32_t t2 = micros();
     fastfont::Stats f1 = fastfont::stats();
     draw::TileStats ts1 = draw::tileStats();
-    Serial.printf("perf screen=%d compose_us=%u push_us=%u frame_us=%u cpu_mhz=%u\n", (int)screen, avg(t0, t1, 10), avg(t1, t2, 10), avg(t0, t2, 10),
-                  (unsigned)getCpuFrequencyMhz());
-    // 内訳: 画面全体の塗りつぶしだけ／アイコンを作り置きから写すだけ／アイコンを毎回描く（作り置きなし）／文字（font を RAM から・flash から）
+    for (int i = 0; i < 10; i++) {
+      if (!strip) { pushScreen(); continue; }
+      for (int ys = 0; ys < B.h; ys += kStripRows) { bindStrip(ys, min(kStripRows, B.h - ys)); pushRect(0, ys, B.w, min(kStripRows, B.h - ys)); }
+    }
+    uint32_t t2 = micros();
+    for (int i = 0; i < 10; i++) render();
+    uint32_t t3 = micros();
+    Serial.printf("perf screen=%d compose_us=%u push_us=%u frame_us=%u cpu_mhz=%u strip=%d\n", (int)screen, avg(t0, t1, 10), avg(t1, t2, 10), avg(t2, t3, 10),
+                  (unsigned)getCpuFrequencyMhz(), strip ? kStripRows : 0);
+    Serial.printf("perf cpu up_us=%u down_us=%u compose_80mhz_us=%u\n", (unsigned)(u1 - u0), (unsigned)(u2 - u1), avg(u3, u4, 3));
+    // 内訳: 塗りつぶしだけ／アイコンを作り置きから写すだけ／アイコンを毎回描く／文字 1 行（帯ごとの方式では、帯 1 本＝80 行の中で測る）
+    if (strip) bindStrip(0, kStripRows);
+    const int py = strip ? kStripRows / 2 : B.h / 2;
     uint32_t a0 = micros();
     for (int i = 0; i < 10; i++) cv.fillScreen(draw::kBg);
     uint32_t a1 = micros();
     unsigned cached = 0, direct = 0;
     int nt = min((int)view.tiles.size(), 6), sz = B.round ? 128 : 56;
     if (nt > 0) {
-      for (int i = 0; i < nt; i++) draw::tileFast(cv, B.w / 2, B.h / 2, sz, view.tiles[i], B.round, sz, 0);
+      for (int i = 0; i < nt; i++) draw::tileFast(cv, B.w / 2, py, sz, view.tiles[i], B.round, sz, 0);
       uint32_t b0 = micros();
-      for (int i = 0; i < nt; i++) draw::tileFast(cv, B.w / 2, B.h / 2, sz, view.tiles[i], B.round, sz, 0);
+      for (int i = 0; i < nt; i++) draw::tileFast(cv, B.w / 2, py, sz, view.tiles[i], B.round, sz, 0);
       uint32_t b1 = micros();
-      for (int i = 0; i < nt; i++) draw::tile(cv, B.w / 2, B.h / 2, sz, view.tiles[i], B.round);
+      for (int i = 0; i < nt; i++) draw::tile(cv, B.w / 2, py, sz, view.tiles[i], B.round);
       uint32_t b2 = micros();
       cached = avg(b0, b1, nt);
       direct = avg(b1, b2, nt);
@@ -1515,58 +1631,56 @@ void serialCommand(String line) {
     const char *sample = tx::kPgKeepPower;
     draw::text(cv, draw::f16(), draw::kFg, sample, 4, 4, lgfx::top_left);
     uint32_t c0 = micros();
-    for (int i = 0; i < 10; i++) { cv.fillRect(0, 0, 8, 8, draw::kBg); draw::text(cv, draw::f16(), draw::kFg, sample, 4, 4, lgfx::top_left); }
+    for (int i = 0; i < 10; i++) draw::text(cv, draw::f16(), draw::kFg, sample, 4, 4, lgfx::top_left);
     uint32_t c1 = micros();
-    for (int i = 0; i < 10; i++) { cv.fillScreen(draw::kBg); draw::text(cv, &fonts::lgfxJapanGothicP_16, draw::kFg, sample, 4, 4, lgfx::top_left); }
+    for (int i = 0; i < 10; i++) draw::text(cv, &fonts::lgfxJapanGothicP_16, draw::kFg, sample, 4, 4, lgfx::top_left);
     uint32_t c2 = micros();
-    unsigned fillUs = avg(a0, a1, 10), flashUs = avg(c1, c2, 10);
-    Serial.printf("perf parts fill_us=%u icon_cached_us=%u icon_direct_us=%u text_ram_us=%u text_flash_after_fill_us=%u\n", fillUs, cached, direct, avg(c0, c1, 10),
-                  flashUs > fillUs ? flashUs - fillUs : 0);
+    cv.setFont(draw::f16());
+    uint32_t c3 = micros();
+    for (int i = 0; i < 10; i++) cv.textWidth(sample);
+    uint32_t c4 = micros();
+    Serial.printf("perf parts fill_us=%u icon_cached_us=%u icon_direct_us=%u text_ram_us=%u text_flash_us=%u text_width_us=%u\n", avg(a0, a1, 10), cached, direct,
+                  avg(c0, c1, 10), avg(c1, c2, 10), avg(c3, c4, 10));
     Serial.printf("perf work chars=%u font_walks=%u icon_renders=%u font_glyphs=%u font_ram=%u font_fallbacks=%u icons_cached=%u heap_internal=%u\n",
                   (unsigned)(f1.lookups - f0.lookups) / 10, (unsigned)(f1.walks - f0.walks), (unsigned)(ts1.renders - ts0.renders), (unsigned)f1.glyphs, (unsigned)f1.ramBytes,
                   (unsigned)f1.fallbacks, (unsigned)draw::tileCache().size(), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
-    compose();
-    if (view.kind == draw::Kind::Home) {   // 部分だけ描き直すコマ
-      draw::Status st = status();
+    render();
+    // 部分だけ描き直すコマ（実際の描画の関数をそのまま呼ぶ）
+    if (view.kind == draw::Kind::Home) {
       if (B.round) {
         float keep = home.shift;
         while (draw::warmCarousel(view.tiles, home.focus)) {}
         uint32_t s0 = micros();
-        for (int i = 0; i < 10; i++) { home.shift = (i & 1) ? 0.35f : 0.6f; draw::homeCarousel(cv, B, view, home, st, draw::kIcons); }
+        for (int i = 0; i < 10; i++) { home.shift = (i & 1) ? 0.35f : 0.6f; renderHome(draw::kIcons); }
         uint32_t s1 = micros();
-        for (int i = 0; i < 10; i++) pushRect(0, draw::kCarIconsY0, B.w, draw::kCarIconsY1 - draw::kCarIconsY0);
-        uint32_t s2 = micros();
-        Serial.printf("perf slide compose_us=%u push_us=%u frame_us=%u\n", avg(s0, s1, 10), avg(s1, s2, 10), avg(s0, s2, 10));
         home.shift = keep;
-      } else if (!view.tiles.empty()) {
+        Serial.printf("perf slide frame_us=%u\n", avg(s0, s1, 10));
+      } else if (!view.tiles.empty() && !homeCells.empty()) {
+        int item = homeCells[0].item;
         uint32_t s0 = micros();
-        for (int i = 0; i < 10; i++) { home.pressed = (i & 1) ? -1 : 0; draw::homeGrid(cv, B, view, home, st, 0, 0); }
+        for (int i = 0; i < 10; i++) { home.pressed = (i & 1) ? -1 : item; renderHome(0, item); }
         uint32_t s1 = micros();
-        for (int i = 0; i < 10; i++) pushRect(homeCells[0].r.x, homeCells[0].r.y, homeCells[0].r.w, homeCells[0].r.h);
-        uint32_t s2 = micros();
         home.pressed = -1;
-        Serial.printf("perf press compose_us=%u push_us=%u frame_us=%u\n", avg(s0, s1, 10), avg(s1, s2, 10), avg(s0, s2, 10));
+        Serial.printf("perf press frame_us=%u\n", avg(s0, s1, 10));
       }
       uint32_t m0 = micros();
-      for (int i = 0; i < 10; i++) { if (B.round) draw::homeCarousel(cv, B, view, home, st, draw::kTop); else draw::homeGrid(cv, B, view, home, st, draw::kTop); }
+      for (int i = 0; i < 10; i++) renderHome(draw::kTop);
       uint32_t m1 = micros();
-      for (int i = 0; i < 10; i++) pushRect(0, 0, B.w, B.round ? draw::kCarTopH : ui::kGridTop);
-      uint32_t m2 = micros();
-      Serial.printf("perf minute compose_us=%u push_us=%u frame_us=%u\n", avg(m0, m1, 10), avg(m1, m2, 10), avg(m0, m2, 10));
+      Serial.printf("perf minute frame_us=%u\n", avg(m0, m1, 10));
     } else if (curCells.size() >= 2) {   // 一覧・時計: 選択が動いたコマ（2 行だけ）
-      int y0 = 0, y1 = 0, fa = curCells[0].item, fb = curCells[1].item;
+      int keep = nav.focus, fa = curCells[0].item, fb = curCells[1].item;
+      nav.focus = fa;
+      render();
       uint32_t s0 = micros();
-      for (int i = 0; i < 10; i++) draw::rowsOnly(cv, B, view, curCells, (i & 1) ? fa : fb, fa, fb, y0, y1);
+      for (int i = 0; i < 10; i++) { int old = nav.focus; nav.focus = old == fa ? fb : fa; renderMove(old, nav.top); }
       uint32_t s1 = micros();
-      for (int i = 0; i < 10; i++) pushRect(0, y0, B.w, y1 - y0);
-      uint32_t s2 = micros();
-      Serial.printf("perf move compose_us=%u push_us=%u frame_us=%u\n", avg(s0, s1, 10), avg(s1, s2, 10), avg(s0, s2, 10));
+      nav.focus = keep;
+      Serial.printf("perf move frame_us=%u\n", avg(s0, s1, 10));
     }
-    {   // 進み具合（インストール中の 1 回の更新）。輪（棒）の伸びた分と数字だけ
-      draw::shown() = draw::kShownNone;
-      draw::progress(cv, B, tx::kPgInstall, tx::kPgKeepPower, 0);
+    {   // 進み具合（インストール中の 1 回の更新。CPU の上げ下げを含む）
+      showProgress(tx::kPgInstall, tx::kPgKeepPower, 0);
       uint32_t s0 = micros();
-      for (int i = 1; i <= 10; i++) pushDirty(draw::progress(cv, B, tx::kPgInstall, tx::kPgKeepPower, i * 0.02f));
+      for (int i = 1; i <= 10; i++) showProgress(tx::kPgInstall, tx::kPgKeepPower, i * 0.02f);
       uint32_t s1 = micros();
       Serial.printf("perf progress frame_us=%u\n", avg(s0, s1, 10));
     }
@@ -1649,12 +1763,22 @@ bool splashStay(int slot) {
   const uint32_t waitMs = esp_reset_reason() == ESP_RST_USB ? AUTO_SPLASH_USB_MS : AUTO_SPLASH_MS;
   M5.update();
   draw::shown() = draw::kShownNone;
+  cpuFast();   // 最初のコマ（全部描く）だけ速く
   while (millis() - t0 < waitMs) {
     M5.update();
     if ((board::kHasButtons && (M5.BtnA.wasPressed() || M5.BtnB.wasPressed())) || M5.Touch.getDetail().wasPressed()) return true;
     if (Serial.available()) return true;
     // 最初のコマだけ全部描いて送る。後は輪（棒）が伸びた分だけ描き、輪の帯を送る
-    pushDirty(draw::splash(cv, B, t, (float)(millis() - t0) / waitMs, board::kHasButtons));
+    float f = (float)(millis() - t0) / waitMs;
+    if (strip) {
+      bool first = draw::shown() != draw::kShownSplash;
+      auto fn = [&] { draw::splash(cv, B, t, f, board::kHasButtons); };
+      if (first || B.round) paint(0, 0, B.w, B.h, fn);
+      else paint(40, 172, B.w - 80, 8, fn);
+    } else {
+      pushDirty(draw::splash(cv, B, t, f, board::kHasButtons));
+    }
+    cpuSlow();
     delay(20);
   }
   return false;
@@ -1678,8 +1802,14 @@ void setup() {
   sdlock::handle();   // 画面と SD の直列化のロックを先に作る
   setBright(120);
   cv.setColorDepth(16);
-  cv.setPsram(true);
-  cv.createSprite(M5.Display.width(), M5.Display.height());
+  // CoreS3: 内蔵 RAM の帯 1 本に描く（PSRAM のスプライトは書くだけで遅い）。確保できなければ従来どおり PSRAM の全画面
+  if (board::kStripRender) strip = (uint8_t *)heap_caps_malloc((size_t)B.w * kStripRows * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  if (strip) {
+    bindStrip(0, kStripRows);
+  } else {
+    cv.setPsram(true);
+    cv.createSprite(M5.Display.width(), M5.Display.height());
+  }
   store::load(cfg);
   scanSlots();
   restoreClockFromRtc();
@@ -1743,6 +1873,7 @@ void setup() {
 }
 
 void loop() {
+  if (!animating) cpuSlow();   // 描き終わった。止まっている間は 80MHz
   M5.update();
   serialPoll();
   bool held = false;
@@ -1773,13 +1904,7 @@ void loop() {
   if (awake && reader.pressedBtn != shownPressed) {   // 帯のボタンを押している間は色を変える
     shownPressed = reader.pressedBtn;
     if (in.a == ui::Action::None || (in.a != ui::Action::Next && in.a != ui::Action::Prev)) {
-      if (draw::shown() == draw::kShownList && reader.barOn && !fullNext && B.barH > 0) {   // 帯だけ描き直して送る
-        cv.fillRect(0, B.h - B.barH, B.w, B.barH, draw::kBg);
-        draw::bar(cv, B, status());
-        pushRect(0, B.h - B.barH, B.w, B.barH);
-      } else {
-        render();
-      }
+      renderBar();
     }
   }
 #endif
