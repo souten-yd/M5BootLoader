@@ -42,7 +42,15 @@ pio run -e stopwatch      # StopWatch
 pio run -e cores3         # CoreS3
 ```
 
-host の単体試験（区画表・画面配置・SD の決まり・CoreS3 の配置の道具）:
+画面を host で描く（実機なし。全画面を PNG に。M5GFX は `pio run` で入った `.pio/libdeps` のものを使う）:
+
+```
+cmake -S tools/uishot -B build/uishot && cmake --build build/uishot -j
+build/uishot/uishot /tmp/shots        # after_stopwatch_*.png・after_cores3_*.png
+build/uishot/uishot --check           # 丸い画面の外に描いていないか・文言に font に無い字が無いか（ctest の uishot_check と同じ）
+```
+
+host の単体試験（区画表・画面配置・ホームのアイコン・SD の決まり・CoreS3 の配置の道具）:
 
 ```
 pio pkg install -e stopwatch      # gen_esp32part.py を使う試験のため（GEN_ESP32PART で場所を指定してもよい）
