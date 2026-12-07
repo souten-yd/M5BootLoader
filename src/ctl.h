@@ -2,6 +2,7 @@
 #pragma once
 #include <Arduino.h>
 #include <ArduinoJson.h>
+#include <string>
 #include <vector>
 #include "store.h"
 
@@ -14,11 +15,13 @@ namespace ctl {
 struct App {
   String id, name, version, sha256, url, minLauncher;
   size_t size = 0;
+  std::vector<uint16_t> icon;   // 目録の "icon"（任意）。32×32 の RGB565（リトルエンディアン）を base64 にしたもの。SD の app.json と同じ形
+  std::string color;            // 目録の "color"（任意）。"#RRGGBB"
 };
 
 bool wifiConnect(const Cfg &c, uint32_t timeoutMs);   // つないで待つ（STA）
 void wifiOff();
-// 目録。GET /companion/device/apps?board=<機種> → {apps:[{id,name,board,version,size,sha256,min_launcher,url}]}。失敗は -1
+// 目録。GET /companion/device/apps?board=<機種> → {apps:[{id,name,board,version,size,sha256,min_launcher,url,icon?,color?}]}。失敗は -1
 // 自分の機種と違う項目（board なしは StopWatch 用）は捨てる
 int fetchApps(const Cfg &c, std::vector<App> &out, String &error);
 // 時刻と時差（GET /device/status の now・utc_offset_min）

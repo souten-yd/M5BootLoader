@@ -69,6 +69,7 @@ inline bool scan(std::vector<sdcat::App> &out) {
       a.size = sz;
       a.description = doc["description"] | "";
       a.icon = sdcat::decodeIcon(doc["icon"] | "");
+      a.color = doc["color"] | "";
       if (a.name.empty() || a.version.empty() || !vs) continue;
       out.push_back(a);
     }
@@ -83,13 +84,13 @@ inline String load(const sdcat::App &a, uint8_t *&buf, String &shaOut) {
   sdlock::Guard guard;
   buf = nullptr;
   buf = (uint8_t *)ps_malloc(a.size);
-  if (!buf) return "メモリが足りません（像が大きすぎます）";
+  if (!buf) return "メモリが足りません（アプリが大きすぎます）";
   String err;
-  if (!begin()) err = "SD を読めません";
+  if (!begin()) err = "SD カードを読めません";
   File f;
   if (err.isEmpty()) {
     f = SD.open(sdcat::binPath(a.id).c_str());
-    if (!f || (uint32_t)f.size() != a.size) err = "app.bin の大きさが違います";
+    if (!f || (uint32_t)f.size() != a.size) err = "app.bin のサイズが違います";
   }
   mbedtls_sha256_context sha;
   mbedtls_sha256_init(&sha);
@@ -98,7 +99,7 @@ inline String load(const sdcat::App &a, uint8_t *&buf, String &shaOut) {
   uint32_t last = millis();
   while (err.isEmpty() && done < a.size) {
     int n = f.read(buf + done, min((size_t)32768, (size_t)(a.size - done)));
-    if (n <= 0) { err = "SD の読み出しに失敗"; break; }
+    if (n <= 0) { err = "SD カードの読み込みに失敗しました"; break; }
     mbedtls_sha256_update(&sha, buf + done, n);
     done += n;
     last = millis();
@@ -110,7 +111,7 @@ inline String load(const sdcat::App &a, uint8_t *&buf, String &shaOut) {
   if (f) f.close();
   end();   // 画面を取り戻す（ここから先は画面を更新してよい）
   if (err.isEmpty()) shaOut = installer::hex(d);
-  if (err.isEmpty() && a.sha256.length() && shaOut != a.sha256.c_str()) err = "sha256 が app.json と合いません（SD の像が壊れています）";
+  if (err.isEmpty() && a.sha256.length() && shaOut != a.sha256.c_str()) err = "sha256 が app.json と一致しません（SD のアプリが壊れています）";
   if (!err.isEmpty()) { free(buf); buf = nullptr; }
   return err;
 }

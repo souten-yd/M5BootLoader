@@ -41,9 +41,9 @@ struct Writer {
   static uint8_t *first() { static uint8_t f[4096]; return f; }
 
   String begin(uint32_t offset, uint32_t cap, size_t sz) {
-    if (sz < 65536 || sz > cap) return "大きさが合いません";
+    if (sz < 65536 || sz > cap) return "サイズが合いません";
     off = offset; size = sz; done = 0; fill = 0; err = "";
-    if (!ptflash::rawErase(off, size)) return "消去に失敗";
+    if (!ptflash::rawErase(off, size)) return "消去に失敗しました";
     mbedtls_sha256_init(&sha);
     mbedtls_sha256_starts(&sha, 0);
     opened = true;
@@ -59,7 +59,7 @@ struct Writer {
     }
     if (done + n > 4096) {   // 先頭の 4KB を除いて書く
       size_t from = done < 4096 ? 4096 - done : 0;
-      if (!ptflash::rawWrite(off + done + from, buf + from, n - from)) err = "書き込みに失敗";
+      if (!ptflash::rawWrite(off + done + from, buf + from, n - from)) err = "書き込みに失敗しました";
     }
     done += n;
   }
@@ -75,26 +75,26 @@ struct Writer {
     String e = !preErr.isEmpty() ? preErr : err;
     String got = hex(digest);
     if (e.isEmpty() && done != size) e = "受信が途中で切れました";
-    if (e.isEmpty() && wantSha.length() && got != wantSha) e = "sha256 が合いません（破棄しました）";
-    if (e.isEmpty() && !ptflash::rawWrite(off, first(), min((size_t)4096, size))) e = "書き込みに失敗";
+    if (e.isEmpty() && wantSha.length() && got != wantSha) e = "sha256 が一致しません（破棄しました）";
+    if (e.isEmpty() && !ptflash::rawWrite(off, first(), min((size_t)4096, size))) e = "書き込みに失敗しました";
     if (e.isEmpty()) {   // 読み戻して sha256 を照合（書いた結果を確かめる）
       mbedtls_sha256_context v;
       mbedtls_sha256_init(&v);
       mbedtls_sha256_starts(&v, 0);
       for (size_t p = 0; p < size && e.isEmpty(); p += sizeof(buf)) {
         size_t n = min(sizeof(buf), size - p);
-        if (!ptflash::rawRead(off + p, buf, n)) e = "読み戻しに失敗";
+        if (!ptflash::rawRead(off + p, buf, n)) e = "読み戻しに失敗しました";
         else mbedtls_sha256_update(&v, buf, n);
       }
       uint8_t d2[32];
       mbedtls_sha256_finish(&v, d2);
       mbedtls_sha256_free(&v);
-      if (e.isEmpty() && hex(d2) != got) e = "書いた結果が合いません（破棄しました）";
+      if (e.isEmpty() && hex(d2) != got) e = "書き込んだ内容が一致しません（破棄しました）";
     }
     if (e.isEmpty()) {   // 画像の見出しが正しく、長さが大きさの中に収まる
       auto rd = [&](uint32_t o, uint8_t *b, size_t n) { return ptflash::rawRead(off + o, b, n); };
       uint32_t il = image::length(rd, size);
-      if (il == 0 || il > size) e = "画像の検査に失敗";
+      if (il == 0 || il > size) e = "アプリの検査に失敗しました";
     }
     if (!e.isEmpty()) {
       invalidate(off);
@@ -126,7 +126,7 @@ inline String flashSha(uint32_t off, size_t len) {
 // url の bin を [off, off+cap) へ書く。size・sha256 が一致しなければ失敗。成功なら空の文字列、失敗は理由。
 inline String install(const String &url, const String &bearer, uint32_t off, uint32_t cap, size_t size, const String &wantSha,
                       void (*progress)(float) = nullptr) {
-  if (size < 65536 || size > cap) return "大きさが合いません";
+  if (size < 65536 || size > cap) return "サイズが合いません";
   WiFiClient plain;
 #ifndef LAUNCHER_NO_TLS
   WiFiClientSecure secure;
@@ -142,18 +142,18 @@ inline String install(const String &url, const String &bearer, uint32_t off, uin
   {
     ok = !url.startsWith("https://") && http.begin(plain, url);
   }
-  if (!ok) return "住所が正しくありません";
+  if (!ok) return "アドレスが正しくありません";
   http.setTimeout(15000);
   if (bearer.length()) http.addHeader("Authorization", String("Bearer ") + bearer);
   int code = http.GET();
   if (code != 200) {
     http.end();
-    return String("取得に失敗 ") + code;
+    return String("ダウンロードに失敗しました（") + code + "）";
   }
   int len = http.getSize();
   if (len <= 0 || (size_t)len != size) {   // Content-Length が無い（チャンク）と区切りが混ざって sha256 が合わなくなる
     http.end();
-    return len <= 0 ? "応答に Content-Length がありません" : "目録の大きさと違います";
+    return len <= 0 ? "応答に Content-Length がありません" : "配信の情報とサイズが違います";
   }
   Writer w;
   String berr = w.begin(off, cap, size);

@@ -206,6 +206,109 @@ struct Input {
   Action a = Action::None;
   int x = 0, y = 0;   // Tap の位置
   int rows = 0;       // Scroll の行数（+1 = 表示を下へ送る＝指を上へ）
+  int cols = 0;       // Scroll の横の数（+1 = 次へ送る＝指を左へ）。ホーム（カルーセル・格子のページ）が使う
 };
+
+// なぞりの向き: 動きが閾値を超えたとき、横の動きが縦より大きければ横（true）。ホームは横、リストは縦を使う
+inline bool swipeHorizontal(int dx, int dy) { return std::abs(dx) > std::abs(dy); }
+
+// ============================================================ ホーム（アイコン式）
+// StopWatch（丸）: 横に並ぶカルーセル。選択中のアプリが中央で大きく、隣は小さく・少し下がる。
+// CoreS3（四角）: 3 列 × 2 行の格子をページで送る。
+// どちらも「配置の計算」と「当たり判定」だけをここに置く（描くのは draw.h）。
+
+struct IconPos {
+  int item;       // タイルの番号
+  int rel;        // 選択中からの位置（-2..+2。0 = 中央）
+  int cx, cy;     // 中心
+  int size;       // 一辺（丸は直径）
+};
+
+constexpr int kCarouselCy = 182;        // 中央のアイコンの中心の高さ
+constexpr int kCarouselReach = 2;       // 左右に見える数
+// 選択中からの距離 p（小数。動きの途中）に対する大きさと位置。|p| = 0, 1, 2, 3 の値を直線でつなぐ
+inline void carouselAt(const Board &b, float p, int &cx, int &cy, int &size) {
+  static const float kSize[] = {128, 76, 48, 20}, kDx[] = {0, 122, 190, 214}, kDy[] = {0, 16, 36, 44};
+  float a = std::fabs(p);
+  if (a > 3) a = 3;
+  int i = a >= 3 ? 2 : (int)a;
+  float t = a - i;
+  auto mixf = [&](const float *v) { return v[i] + (v[i + 1] - v[i]) * t; };
+  size = (int)(mixf(kSize) + 0.5f);
+  cx = b.w / 2 + (p < 0 ? -1 : 1) * (int)(mixf(kDx) + 0.5f);
+  cy = kCarouselCy + (int)(mixf(kDy) + 0.5f);
+}
+// 見えるアイコン（遠い順＝描く順）。shift は動きの途中のずれ（タイル数。0 で止まっている。+1 = 1 つ右から滑ってくる）
+inline std::vector<IconPos> carouselIcons(const Board &b, int count, int focus, float shift = 0) {
+  std::vector<IconPos> v;
+  for (int i = 0; i < count; i++) {
+    float p = (float)(i - focus) + shift;
+    if (std::fabs(p) > kCarouselReach + 0.6f) continue;
+    IconPos ip;
+    ip.item = i;
+    ip.rel = i - focus;
+    carouselAt(b, p, ip.cx, ip.cy, ip.size);
+    v.push_back(ip);
+  }
+  std::sort(v.begin(), v.end(), [](const IconPos &x, const IconPos &y) { return x.size < y.size; });
+  return v;
+}
+// タップがどのアイコンか（carouselIcons の番号。無ければ -1）。重なりは手前（大きい方）を優先。当たりは tapSlop だけ広げる
+inline int carouselHit(const Board &b, const std::vector<IconPos> &v, int x, int y) {
+  for (int k = (int)v.size() - 1; k >= 0; k--) {
+    int half = v[k].size / 2 + b.tapSlop;
+    if (half < 24 + b.tapSlop / 2) half = 24 + b.tapSlop / 2;   // 小さいアイコンも 48px 以上の当たり
+    if (std::abs(x - v[k].cx) <= half && std::abs(y - v[k].cy) <= half) return k;
+  }
+  return -1;
+}
+// 選択を動かす（端で回る）。from → to の見た目のずれ（動きの始まりの shift）も返す。回り込みは滑らせない（0）
+inline int carouselMove(int count, int focus, int dir, float &shift) {
+  if (count <= 0) { shift = 0; return 0; }
+  int to = ((focus + dir) % count + count) % count;
+  int d = to - focus;
+  shift = (d > kCarouselReach || d < -kCarouselReach) ? 0.f : (float)d;
+  return to;
+}
+// 動きの進み具合（0..1）からずれを求める（ease-out。始めが速く、終わりがゆっくり）
+inline float easeOut(float t) {
+  if (t <= 0) return 0;
+  if (t >= 1) return 1;
+  float u = 1 - t;
+  return 1 - u * u * u;
+}
+
+// ---- 格子（CoreS3）
+constexpr int kGridCols = 3, kGridRows = 2, kGridPer = kGridCols * kGridRows;
+constexpr int kGridTop = 26;     // 上の帯（時刻・電池）の高さ
+constexpr int kGridStrip = 34;   // 下の帯（ページの印・前後）の高さ
+inline int gridPages(int count) { return count <= 0 ? 1 : (count + kGridPer - 1) / kGridPer; }
+inline int gridCellW(const Board &b) { return (b.w - 2 * 4) / kGridCols; }
+inline int gridCellH(const Board &b) { return (b.h - kGridTop - kGridStrip) / kGridRows; }
+// そのページのタイル。Cell::item はタイルの番号
+inline std::vector<Cell> gridCells(const Board &b, int count, int page) {
+  std::vector<Cell> v;
+  int cw = gridCellW(b), ch = gridCellH(b), x0 = (b.w - cw * kGridCols) / 2;
+  for (int k = 0; k < kGridPer; k++) {
+    int i = page * kGridPer + k;
+    if (i >= count) break;
+    v.push_back({{x0 + (k % kGridCols) * cw, kGridTop + (k / kGridCols) * ch, cw, ch}, i, false});
+  }
+  return v;
+}
+inline int gridHit(const std::vector<Cell> &cs, int x, int y) {
+  for (size_t k = 0; k < cs.size(); k++) {
+    const Rect &r = cs[k].r;
+    if (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) return (int)k;
+  }
+  return -1;
+}
+// 下の帯のタップ: 左 1/3 = 前のページ（-1）・右 1/3 = 次のページ（+1）・それ以外と 1 ページだけのとき 0
+inline int gridStripHit(const Board &b, int pages, int x, int y) {
+  if (pages <= 1 || y < b.h - kGridStrip - 6) return 0;
+  if (x < b.w / 3) return -1;
+  if (x >= b.w - b.w / 3) return +1;
+  return 0;
+}
 
 }  // namespace ui

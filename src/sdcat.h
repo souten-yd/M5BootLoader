@@ -15,6 +15,7 @@ struct App {
   uint32_t size = 0;                       // app.bin の大きさ
   std::string description;                 // app.json の "description"（任意・1 行）
   std::vector<uint16_t> icon;              // app.json の "icon"（任意）。32×32 RGB565 を 1024 個。無ければ空
+  std::string color;                       // app.json の "color"（任意）。"#RRGGBB"。絵が無いときのアイコンの色（無ければ id から決まる）
 };
 
 constexpr int kIconPx = 32 * 32;

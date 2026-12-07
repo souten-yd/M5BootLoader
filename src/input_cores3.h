@@ -5,6 +5,8 @@
 //   押している間 pressedBtn（0〜3）が立ち、描く側が色を変える
 // リストの行: 押した場所で当て、離したときにタップ（1.2 秒未満・動き 24px 以内）。タップした行はその場で決定（main.cpp）。
 //   縦に 24px を超えて動いたらなぞり。一覧を送る（40px で 1 行）。
+//   動き出しが横ならホームのページを送る（Input::cols。oneShot のときは 1 回のなぞりで 1 ページだけ）。
+// barOn = false の画面（ホーム）は帯が無い: 帯の当たりを取らず、下の端もふつうのタップになる。
 // 消灯から起こした押下は操作にしない（離すまで握りつぶす）。減光中の押下は操作に使う（main.cpp の loop）。
 #pragma once
 #include <M5Unified.h>
@@ -14,7 +16,12 @@ namespace inputcores3 {
 
 struct Reader {
   static constexpr uint32_t kTapMaxMs = 1200, kRepeatFirstMs = 500, kRepeatMs = 150;
-  static constexpr int kTapMove = 24, kRowPx = 40;
+  static constexpr int kTapMove = 24, kRowPx = 40, kColPx = 48;
+
+  bool barOn = true;     // 下の帯を出している画面か（main.cpp が画面ごとに決める）
+  bool oneShot = false;  // 1 回のなぞりで 1 つだけ送る（格子のページ）
+  bool horiz = false, sent = false;
+  int anchorX = 0;
 
   int pressedBtn = -1;   // 帯で押している最中のボタン（0〜3）。無ければ -1
   bool down = false, wake = false, scrolling = false;
@@ -32,7 +39,8 @@ struct Reader {
     if (t.wasPressed()) {
       down = true; scrolling = false; repeated = false;
       x0 = t.x; y0 = t.y; t0 = now; lastRep = now; wake = !awake;
-      bar = ui::barHit(B, t.x, t.y);
+      bar = barOn ? ui::barHit(B, t.x, t.y) : -1;
+      sent = false;
       pressedBtn = (bar >= 0 && !wake) ? bar : -1;
       if (pressedBtn == 0) in.a = ui::Action::Prev;
       else if (pressedBtn == 1) in.a = ui::Action::Next;
@@ -52,11 +60,18 @@ struct Reader {
       }
       if (!scrolling && !wake && (abs(t.x - x0) > kTapMove || abs(t.y - y0) > kTapMove)) {   // なぞりの始まり
         scrolling = true;
+        horiz = ui::swipeHorizontal(t.x - x0, t.y - y0);
         anchorY = y0;
+        anchorX = x0;
       }
-      if (scrolling) {
+      if (scrolling && oneShot && sent) return in;
+      if (scrolling && horiz) {
+        if (anchorX - t.x >= kColPx) { anchorX -= kColPx; in.a = ui::Action::Scroll; in.cols = +1; sent = true; }
+        else if (t.x - anchorX >= kColPx) { anchorX += kColPx; in.a = ui::Action::Scroll; in.cols = -1; sent = true; }
+      } else if (scrolling) {
         if (anchorY - t.y >= kRowPx) { anchorY -= kRowPx; in.a = ui::Action::Scroll; in.rows = +1; }
         else if (t.y - anchorY >= kRowPx) { anchorY += kRowPx; in.a = ui::Action::Scroll; in.rows = -1; }
+        if (in.a == ui::Action::Scroll) sent = true;
       }
       return in;
     }
@@ -67,7 +82,7 @@ struct Reader {
       pressedBtn = -1; bar = -1; scrolling = false;
       if (w || sc) return in;
       if (was >= 0) {
-        if ((was == 2 || was == 3) && wasPressed == was && ui::barHit(B, t.x, t.y) == was)
+        if ((was == 2 || was == 3) && wasPressed == was && barOn && ui::barHit(B, t.x, t.y) == was)
           in.a = was == 2 ? ui::Action::Select : ui::Action::Back;
         return in;
       }

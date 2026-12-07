@@ -1,4 +1,5 @@
 #include "ctl.h"
+#include "sdcat.h"
 #include "boardq.h"
 #include <HTTPClient.h>
 #include <WiFi.h>
@@ -63,7 +64,7 @@ int fetchApps(const Cfg &c, std::vector<App> &out, String &error) {
   out.clear();
   HTTPClient http;
   if (!beginHttp(http, withBoard(api(c, "/apps")))) {
-    error = "住所が正しくありません";
+    error = "アドレスが正しくありません";
     return -1;
   }
   http.setTimeout(10000);
@@ -77,7 +78,7 @@ int fetchApps(const Cfg &c, std::vector<App> &out, String &error) {
   }
   JsonDocument doc;
   if (deserializeJson(doc, resp) || !doc["apps"].is<JsonArray>()) {
-    error = "目録を読めません";
+    error = "アプリ一覧を読み取れません";
     return -1;
   }
   for (JsonObject o : doc["apps"].as<JsonArray>()) {
@@ -90,6 +91,8 @@ int fetchApps(const Cfg &c, std::vector<App> &out, String &error) {
     a.url = String((const char *)(o["url"] | ""));
     a.minLauncher = String((const char *)(o["min_launcher"] | ""));
     a.size = o["size"] | 0;
+    a.icon = sdcat::decodeIcon(o["icon"] | "");   // 任意。形が違えば空（色と頭文字のアイコンになる）
+    a.color = o["color"] | "";
     if (a.id.isEmpty() || a.version.isEmpty() || a.sha256.length() != 64 || a.size == 0) continue;   // 欠けた項目は入れない
     if (a.name.isEmpty()) a.name = a.id;
     out.push_back(a);
@@ -101,7 +104,7 @@ int fetchApps(const Cfg &c, std::vector<App> &out, String &error) {
 bool fetchTime(const Cfg &c, uint32_t &now, int &tzMin, String &error) {
   HTTPClient http;
   if (!beginHttp(http, api(c, "/status"))) {
-    error = "住所が正しくありません";
+    error = "アドレスが正しくありません";
     return false;
   }
   http.setTimeout(10000);
