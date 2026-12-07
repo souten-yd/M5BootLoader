@@ -34,10 +34,23 @@
 #include "ptable.h"
 #include "sdcat.h"
 #include "sdlock.h"
+#include "selfupd.h"
 #include "ptflash.h"
 #include "store.h"
 #include "strings.h"
 #include "ui.h"
+
+#if defined(BOARD_CORES3)
+#define LAUNCHER_BOARD "cores3"
+#else
+#define LAUNCHER_BOARD "stopwatch"
+#endif
+// ランチャーの印（自己更新の照合に使う。selfupd::kMarkPrefix と同じ形。design.md 19 章）。起動のたびにシリアルへ出す（リンクで消えないように）
+const char kSelfMark[] = "CDLAUNCHER-SELF:1|" LAUNCHER_BOARD "|" LAUNCHER_VERSION "|";
+
+// bootloader のロールバック（pioarduino の既定で有効）: Arduino は起動の最初に「この像は正常」と自動で知らせるが、ランチャーは
+// 自己更新の写しで動くときだけ、自分で確かめてから知らせる（selfUpdateOnBoot）。factory で動くときは関係しない。
+extern "C" bool verifyRollbackLater() { return true; }
 
 namespace {
 // 色は draw.h の 1 か所（ここは短い別名）
@@ -73,12 +86,15 @@ std::vector<ctl::App> catalog;
 bool catalogLoaded = false;
 String notice, noticeErr;    // 操作の早見の 1 行目に出す 1 行（noticeErr が空でなければ赤）
 String lastInstallMsg = "-"; // 診断の ota 欄
+ctl::LauncherOffer selfOffer;   // ランチャーの配信（自己更新）。selfKnown = 確かめた（-1 = まだ・0 = 配信なし・1 = あり）
+int selfKnown = -1;
+bool selfNewer() { return selfKnown == 1 && ctl::cmpVer(selfOffer.version, LAUNCHER_VERSION) > 0; }
 struct Err { uint32_t t; String m; } errRing[20];
 int errCount = 0;
 
 M5Canvas cv(&M5.Display);
-enum class Screen { Clock, Home, Detail, Menu, Diag, Setup, Result, Confirm, ConfirmBoot } screen = Screen::Clock;
-enum Bid { B_NONE, B_BOOT, B_INSTALL, B_PREV, B_DEL, B_BACK, B_TO_APPS, M_OPEN, M_SETUP, M_REFRESH, M_TIME, M_AUTO, M_DIAG, M_SENDDIAG, M_SDSCAN, R_BOOT, C_DELDO, C_BOOTGO, B_SDBOOT, C_INFO, B_ROW0 = 100 };
+enum class Screen { Clock, Home, Detail, Menu, Diag, Setup, Result, Confirm, ConfirmBoot, ConfirmSelf } screen = Screen::Clock;
+enum Bid { B_NONE, B_BOOT, B_INSTALL, B_PREV, B_DEL, B_BACK, B_TO_APPS, M_OPEN, M_SETUP, M_REFRESH, M_TIME, M_AUTO, M_DIAG, M_SENDDIAG, M_SDSCAN, R_BOOT, C_DELDO, C_BOOTGO, B_SDBOOT, C_INFO, M_SELF, C_SELFGO, B_ROW0 = 100 };
 
 using draw::Item;
 using draw::View;
@@ -211,12 +227,16 @@ String readSeed(const esp_partition_t *p) {
   return v;
 }
 
+bool selfRecLoad(selfupd::Rec &r);
 void scanSlots() {
   slots.clear();
   std::vector<const esp_partition_t *> parts;
+  selfupd::Rec su;
+  bool suActive = selfRecLoad(su);   // 自己更新の写しの面はアプリとして見せない
   esp_partition_iterator_t it = esp_partition_find(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_ANY, nullptr);
   for (; it; it = esp_partition_next(it)) {
     const esp_partition_t *p = esp_partition_get(it);
+    if (suActive && p->address == su.off) continue;
     if (p->subtype >= ESP_PARTITION_SUBTYPE_APP_OTA_MIN && p->subtype < ESP_PARTITION_SUBTYPE_APP_OTA_MIN + kMaxSlots) parts.push_back(p);
   }
   esp_partition_iterator_release(it);
@@ -791,6 +811,7 @@ View buildView() {
       m.name = tx::kMenu;
       m.status = tx::kStMenu;
       m.menu = true;
+      if (selfNewer()) { m.status = S(tf(tx::kStMenuSelfFmt, selfOffer.version.c_str())); m.badges |= icon::kUpdate; }
       v.tiles.push_back(m);
       v.hintSelect = tx::kHintOpen;
       v.hintBack = tx::kHintClock;
@@ -863,6 +884,15 @@ View buildView() {
       v.initFocus = 0;
       break;
     }
+    case Screen::ConfirmSelf:
+      v.title = tx::kSelfTitle;
+      v.titleCol = C_WARN;
+      v.firstSlot = 1;
+      v.body = {S(tf(tx::kSelfFromToFmt, LAUNCHER_VERSION, selfOffer.version.c_str())), tx::kSelfBody1, tx::kSelfBody2};
+      v.items.push_back(mk(tx::kCancel, B_BACK));
+      v.items.push_back(mk(tx::kSelfGo, C_SELFGO, C_GO));
+      v.initFocus = 0;   // 「キャンセル」から始める
+      break;
     case Screen::Menu:
       v.title = tx::kMenu;
       v.items.push_back(mk(tx::kMenuSetup, M_SETUP));
@@ -870,6 +900,11 @@ View buildView() {
       v.items.push_back(mk(tx::kMenuTime, M_TIME, C_BTN, cfg.wifiSet()));
       v.items.push_back(mk(cfg.autoStart ? tx::kMenuAutoOn : tx::kMenuAutoOff, M_AUTO));
       if (board::kHasSd) v.items.push_back(mk(tx::kMenuSdScan, M_SDSCAN));
+      v.items.push_back(mk(tx::kMenuSelf, M_SELF, C_BTN, cfg.ready(),
+                           !cfg.ready() ? String(tx::kWhyNotReady)
+                                        : (selfNewer() ? tf(tx::kSelfAvailFmt, selfOffer.version.c_str())
+                                                       : (selfKnown >= 0 ? tf(tx::kSelfLatestFmt, LAUNCHER_VERSION) : String(tx::kSelfCheck))),
+                           selfNewer() ? C_WARN : C_DIM));
       v.items.push_back(mk(tx::kMenuDiag, M_DIAG));
       v.pin = mk(tx::kBack, B_BACK);
       break;
@@ -1038,6 +1073,24 @@ bool connectWifi() {
   return true;
 }
 
+// ランチャーの配信を確かめる（Wi-Fi はつないである前提）。結果は selfOffer・selfKnown と知らせの 1 行
+bool checkLauncher() {
+  String err;
+  ctl::LauncherOffer o;
+  int n = ctl::fetchLauncher(cfg, o, err);
+  if (n < 0) {
+    logErr("launcher offer: " + err);
+    setNotice(tf(tx::kNtSelfFailFmt, err.c_str()), true);
+    return false;
+  }
+  selfKnown = n;
+  selfOffer = o;
+  Serial.printf("[self] offer %s\n", n ? (o.version + " size=" + o.size + " sha=" + o.sha256).c_str() : "none");
+  setNotice(n == 0 ? String(tx::kNtSelfNone) : (selfNewer() ? tf(tx::kNtSelfAvailFmt, o.version.c_str()) : String(tx::kNtSelfLatest)));
+  return true;
+}
+void selfUpdateRun(bool force, selfupd::Stop stop);
+
 bool refreshCatalog() {
   if (!cfg.ready()) { setNotice(tx::kNtNeedSetup, true); return false; }
   if (!connectWifi()) return false;
@@ -1052,12 +1105,13 @@ bool refreshCatalog() {
     return false;
   }
   catalogLoaded = true;
+  checkLauncher();   // 同じ接続でランチャーの配信も見る（新しい版があればホームのメニューに印）
   String how;
   uint32_t sn = ledger::getU("sn");
   if (!clockKnown() || (clockKnown() && time(nullptr) - (time_t)sn > 86400)) syncTime(how);   // 時刻は 1 日 1 回まで
   sendDiag();   // 状態の更新のついで（同じ接続）
   ctl::wifiOff();
-  setNotice(tf(tx::kNtCatalogFmt, n));
+  setNotice(selfNewer() ? tf(tx::kNtSelfAvailFmt, selfOffer.version.c_str()) : tf(tx::kNtCatalogFmt, n));
   return true;
 }
 
@@ -1287,6 +1341,313 @@ void removeApp(const String &id) {
   }
 }
 
+// ------------------------------------------------------------ ランチャー自身のアップデート（自己更新・design.md 19 章）
+// 純粋な判断は selfupd.h（host 試験）。ここは flash・otadata・NVS を触る側。記録は cdlaunch の "su"、試験の止める段は "sus"。
+bool selfRecLoad(selfupd::Rec &r) {
+  std::string v = ledger::get("su").c_str();
+  if (v.empty()) { r = selfupd::Rec(); return false; }
+  if (!selfupd::decode(v, r)) { logErr("self: 読めない記録を捨てます"); ledger::remove("su"); return false; }
+  return true;
+}
+void selfRecSave(const selfupd::Rec &r) {
+  if (r.ph == selfupd::Phase::Idle) ledger::remove("su");
+  else ledger::put("su", String(selfupd::encode(r).c_str()));
+  Serial.printf("[self] rec %s\n", selfupd::phaseName(r.ph));
+}
+selfupd::Stop selfStop() { return selfupd::parseStop(ledger::get("sus").c_str()); }
+// 試験の「ここで止める」: 電源が切れたのと同じく、後始末をせずに再起動する（1 回だけ）
+void selfMaybeStop(selfupd::Stop at) {
+  if (selfStop() != at) return;
+  ledger::remove("sus");
+  Serial.printf("[self] stop-after %s: restarting now (simulated power cut)\n", selfupd::stopName(at));
+  Serial.flush();
+  delay(50);
+  esp_restart();
+}
+const esp_partition_t *factoryPart() { return esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_FACTORY, nullptr); }
+selfupd::Running selfRunning(const selfupd::Rec &r) {
+  const esp_partition_t *run = esp_ota_get_running_partition();
+  if (!run) return selfupd::Running::Other;
+  if (run->subtype == ESP_PARTITION_SUBTYPE_APP_FACTORY) return selfupd::Running::Factory;
+  if (r.ph != selfupd::Phase::Idle && run->address == r.off) return selfupd::Running::Staging;
+  return selfupd::Running::Other;
+}
+const esp_partition_t *stagingPart(const selfupd::Rec &r) {   // 写しの面（今の区画表に ota として載っているもの）
+  esp_partition_iterator_t it = esp_partition_find(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_ANY, nullptr);
+  const esp_partition_t *hit = nullptr;
+  for (; it; it = esp_partition_next(it)) {
+    const esp_partition_t *p = esp_partition_get(it);
+    if (p->address == r.off && p->subtype >= ESP_PARTITION_SUBTYPE_APP_OTA_MIN && p->subtype <= ESP_PARTITION_SUBTYPE_APP_OTA_MAX && p->size >= r.size) hit = p;
+  }
+  esp_partition_iterator_release(it);
+  return hit;
+}
+// flash の [off, off+size) の像を調べる（sha256・見出し・印）
+selfupd::ImageInfo selfImageAt(uint32_t off, uint32_t size) {
+  selfupd::ImageInfo im;
+  im.size = size;
+  im.sha = installer::flashSha(off, size).c_str();
+  uint8_t h[24];
+  if (ptflash::rawRead(off, h, sizeof(h))) selfupd::readHeader(h, im.chip, im.hashAppended);
+  auto rd = [&](uint32_t o, uint8_t *b, size_t n) { return ptflash::rawRead(off + o, b, n); };
+  im.imgLen = image::length(rd, size);
+  im.markFound = selfupd::findMark(rd, size, im.mark);
+  return im;
+}
+selfupd::Offer offerOf(const selfupd::Rec &r) {
+  selfupd::Offer o;
+  o.version = r.ver;
+  o.sha256 = r.sha;
+  o.size = r.size;
+  return o;
+}
+String rejectText(selfupd::Reject j) {
+  using selfupd::Reject;
+  switch (j) {
+    case Reject::Ok: return "";
+    case Reject::BadOffer: return tx::kRjBadOffer;
+    case Reject::TooLarge: return tx::kRjTooLarge;
+    case Reject::TooSmall: return tx::kRjTooSmall;
+    case Reject::NotNewer: return tx::kRjNotNewer;
+    case Reject::ShaMismatch: return tx::kRjSha;
+    case Reject::NotImage:
+    case Reject::NoHash:
+    case Reject::WrongChip: return tx::kRjNotImage;
+    case Reject::NoMark: return tx::kRjNoMark;
+    case Reject::WrongBoard: return tx::kRjBoard;
+    case Reject::WrongVersion: return tx::kRjVersion;
+  }
+  return tx::kRjNotImage;
+}
+void selfFail(const String &why) {
+  lastInstallMsg = "selfupdate failed: " + why;
+  logErr(lastInstallMsg);
+  setResult(false, tx::kResSelfFailed, tf(tx::kResSelfFailFmt, LAUNCHER_VERSION, why.c_str()));
+  pendingBoot = -1;
+  go(Screen::Result);
+}
+void selfProgressCb(float f) {
+  static int lastPct = -1;
+  int pct = (int)(f * 100);
+  if (pct == lastPct || (pct % 2)) return;
+  lastPct = pct;
+  showProgress(tx::kPgSelfDownload, tx::kPgKeepPower, f);
+}
+
+// 利用者が選んだ（factory で動く）。写しの面へ取り寄せて照合し、表に載せて（または空の面を借りて）再起動する。
+// 続き（写しへの切り替え・factory への書き込み・片づけ）は起動のたびの selfUpdateOnBoot が行う。
+void selfUpdateRun(bool force, selfupd::Stop stop) {
+  selfupd::Rec cur;
+  if (selfRecLoad(cur) || selfRunning(cur) != selfupd::Running::Factory) { selfFail(tx::kSelfNotFactory); return; }
+  const esp_partition_t *fac = factoryPart();
+  if (!fac) { selfFail(tx::kRjNotImage); return; }
+  selfupd::Offer o;
+  o.version = selfOffer.version.c_str();
+  o.sha256 = selfOffer.sha256.c_str();
+  o.board = selfOffer.board.c_str();
+  o.size = selfOffer.size;
+  if (selfKnown != 1) { selfFail(tx::kNtSelfNone); return; }
+  selfupd::Reject rj = selfupd::checkOffer(o, LAUNCHER_BOARD, LAUNCHER_VERSION, fac->size, force);
+  if (rj != selfupd::Reject::Ok) { selfFail(rejectText(rj)); return; }
+  String why = batteryRefusal();
+  if (why.length()) { setNotice(why, true); go(Screen::Menu); return; }
+  ptable::Layout lay;
+  if (!readLayout(lay)) { selfFail(tx::kNtTableRead); return; }
+  // 写しの面: 中身の無い ota の面で入るものがあれば借りる（区画表を書かない）。無ければ空きに新しい区画（余裕なし）を足す
+  selfupd::Rec r;
+  r.ph = selfupd::Phase::Staged;
+  r.size = o.size;
+  r.sha = o.sha256;
+  r.ver = o.version;
+  r.from = LAUNCHER_VERSION;
+  ptable::Plan plan;
+  for (auto &s : slots)
+    if (!s.valid && s.size >= o.size && (!r.off || s.size < r.part)) { r.off = s.off; r.part = s.size; }
+  if (r.off) {
+    r.tmp = false;
+  } else {
+    plan = ptable::planInstall(lay, -1, o.size, 0);
+    if (plan.kind != ptable::Kind::NewPart) {
+      setResult(false, tx::kResNoSpace, noSpaceText(plan, tx::kSelfName));
+      pendingBoot = -1;
+      go(Screen::Result);
+      return;
+    }
+    r.off = plan.off;
+    r.part = plan.size;
+    r.tmp = true;
+  }
+  if (!connectWifi()) { go(Screen::Menu); return; }
+  if (stop != selfupd::Stop::None) ledger::put("sus", selfupd::stopName(stop));
+  else ledger::remove("sus");
+  Serial.printf("[self] staging %s off=0x%06X part=0x%06X size=%u ver=%s\n", r.tmp ? "new" : "borrow", (unsigned)r.off, (unsigned)r.part, (unsigned)r.size, r.ver.c_str());
+  selfRecSave(r);   // 書く前に記録（途中で切れたら、次の起動で取りやめる）
+  ledger::put(ledger::partKey(r.off).c_str(), "");
+  ledger::remove(ledger::shaKey(r.off).c_str());
+  ledger::remove(confirmKey(r.off).c_str());
+  showProgress(tx::kPgSelfDownload, tx::kPgKeepPower, 0);
+  String err = installer::install(ctl::launcherBinUrl(cfg, selfOffer), cfg.key, r.off, r.part, r.size, selfOffer.sha256, selfProgressCb);
+  sendDiag();
+  ctl::wifiOff();
+  if (err.isEmpty()) {
+    showProgress(tx::kPgSelfVerify, tx::kPgKeepPower);
+    rj = selfupd::checkImage(o, selfImageAt(r.off, r.size), LAUNCHER_BOARD);
+    if (rj != selfupd::Reject::Ok) {
+      installer::invalidate(r.off);
+      err = rejectText(rj);
+      Serial.printf("[self] image rejected: %s\n", selfupd::rejectName(rj));
+    }
+  }
+  if (!err.isEmpty()) {
+    selfRecSave(selfupd::Rec());
+    ledger::remove("sus");
+    selfFail(err);
+    return;
+  }
+  selfMaybeStop(selfupd::Stop::Download);
+  if (r.tmp) {   // 写しの区画を表に載せて再起動（戻らない）。続きは selfUpdateOnBoot
+    if (!applyTable(lay, plan.next, false)) {
+      installer::invalidate(r.off);
+      selfRecSave(selfupd::Rec());
+      ledger::remove("sus");
+      selfFail(tx::kResTableFailed);
+    }
+    return;
+  }
+  Serial.println("[self] staged: restarting");
+  delay(100);
+  esp_restart();
+}
+
+// setup の最初（画面・電源の部品の前）。写しで動いているときだけ、起動の回数を数えて、落ち続けるなら factory へ戻す
+void selfUpdateEarly() {
+  selfupd::Rec r;
+  if (!selfRecLoad(r)) return;
+  selfupd::Step e = selfupd::early(r, selfRunning(r));
+  if (e.next.ph != r.ph || e.next.boots != r.boots) selfRecSave(e.next);
+  if (e.act == selfupd::Act::BootFactory) {
+    ptflash::eraseOtadata();
+    esp_restart();
+  }
+  if (selfRunning(r) == selfupd::Running::Staging && r.ph == selfupd::Phase::Trial) selfMaybeStop(selfupd::Stop::Trial);
+}
+
+// 写しで動く: factory へ写して照合する。成功なら true
+bool selfCopyToFactory(const selfupd::Rec &r) {
+  const esp_partition_t *fac = factoryPart();
+  if (!fac || r.size > fac->size) return false;
+  installer::Writer w;
+  String e = w.begin(fac->address, fac->size, r.size);
+  if (!e.isEmpty()) { logErr("self copy: " + e); return false; }
+  static uint8_t buf[4096];
+  int lastPct = -1;
+  bool half = false;
+  for (uint32_t p = 0; p < r.size && w.ok(); p += sizeof(buf)) {
+    size_t n = min((uint32_t)sizeof(buf), r.size - p);
+    if (!ptflash::rawRead(r.off + p, buf, n)) { w.abort("read"); return false; }
+    w.feed(buf, n);
+    int pct = (int)(w.frac() * 100);
+    if (pct != lastPct && pct % 4 == 0) { lastPct = pct; showProgress(tx::kPgSelfCopy, tx::kPgKeepPower, w.frac()); }
+    if (!half && p >= r.size / 2) { half = true; selfMaybeStop(selfupd::Stop::Half); }
+  }
+  e = w.finish(String(r.sha.c_str()));
+  if (!e.isEmpty()) { logErr("self copy: " + e); return false; }
+  return true;
+}
+
+// 起動のたび（画面を用意した後・区画を読む前）。記録があれば続きを行う。多くの場合は再起動して戻らない
+void selfUpdateOnBoot() {
+  selfupd::Rec r;
+  if (!selfRecLoad(r)) return;
+  Serial.printf("[self] resume phase=%s off=0x%06X ver=%s tries=%u boots=%u\n", selfupd::phaseName(r.ph), (unsigned)r.off, r.ver.c_str(), r.tries, r.boots);
+  for (;;) {
+    selfupd::Facts f;
+    f.running = selfRunning(r);
+    const esp_partition_t *stg = stagingPart(r);
+    f.inTable = stg != nullptr;
+    f.powerOk = batteryRefusal().isEmpty();
+    if (f.running == selfupd::Running::Factory) {
+      showProgress(tx::kPgSelfVerify, tx::kPgKeepPower);
+      cpuFast();
+      if (f.inTable) f.stagingOk = selfupd::checkImage(offerOf(r), selfImageAt(r.off, r.size), LAUNCHER_BOARD) == selfupd::Reject::Ok;
+      const esp_partition_t *fac = factoryPart();
+      f.factoryNew = fac && r.size <= fac->size && installer::flashSha(fac->address, r.size) == String(r.sha.c_str());
+      cpuSlow();
+    }
+    selfupd::Step s = selfupd::decide(r, f);
+    Serial.printf("[self] running=%d inTable=%d stagingOk=%d factoryNew=%d power=%d -> %s\n", (int)f.running, f.inTable, f.stagingOk, f.factoryNew, f.powerOk, selfupd::actName(s.act));
+    switch (s.act) {
+      case selfupd::Act::None: return;
+      case selfupd::Act::Forget:
+        selfRecSave(selfupd::Rec());
+        ledger::remove("sus");
+        ledger::put("res", String("0|") + tx::kResSelfFailed + "|" + tf(tx::kResSelfFailFmt, LAUNCHER_VERSION, tx::kSelfInterrupted) + "|-1");
+        return;
+      case selfupd::Act::Finish: {
+        if (f.inTable && !r.tmp) installer::invalidate(r.off);   // 借りた面は空へ戻す（表には残す）
+        selfRecSave(selfupd::Rec());
+        ledger::remove("sus");
+        String body = s.ok ? tf(tx::kResSelfOkFmt, LAUNCHER_VERSION) : tf(tx::kResSelfFailFmt, LAUNCHER_VERSION, tx::kSelfAborted);
+        ledger::put("res", String(s.ok ? "1|" : "0|") + (s.ok ? tx::kResSelfOk : tx::kResSelfFailed) + "|" + body + "|-1");
+        lastInstallMsg = s.ok ? String("selfupdate ok ") + LAUNCHER_VERSION : String("selfupdate aborted");
+        return;
+      }
+      case selfupd::Act::SwitchToStaging: {
+        selfRecSave(s.next);
+        esp_err_t er = stg ? esp_ota_set_boot_partition(stg) : ESP_ERR_NOT_FOUND;
+        if (er != ESP_OK) {
+          logErr(String("self: set boot failed ") + er);
+          r = s.next;
+          r.ph = selfupd::Phase::Abort;
+          r.fail = true;
+          selfRecSave(r);
+          continue;   // 片づけへ
+        }
+        Serial.println("[self] boot -> staging copy");
+        delay(100);
+        esp_restart();
+      }
+      case selfupd::Act::Cleanup: {
+        selfRecSave(s.next);
+        installer::invalidate(r.off);
+        ptable::Layout lay;
+        if (readLayout(lay)) applyTable(lay, ptable::withoutApp(lay, r.off), false);   // 成功すると再起動（戻らない）
+        logErr("self: 写しの区画を外せませんでした（次の起動でやり直します）");
+        return;
+      }
+      case selfupd::Act::WaitPower: {
+        // 写しで動いている。factory は書きかけかもしれないので、充電されるまでここで待つ（アプリは起動しない）
+        int pct = batteryPct();
+        showProgress(tx::kPgSelfWait, tf(tx::kPgSelfWaitFmt, pct));
+        delay(2000);
+        continue;
+      }
+      case selfupd::Act::CopyToFactory:
+        selfRecSave(s.next);
+        esp_ota_mark_app_valid_cancel_rollback();   // 新しい版はここまで動いた。bootloader に「戻さない」と知らせてから factory を消す
+        for (;;) {
+          if (selfCopyToFactory(s.next)) break;
+          logErr("self: factory への書き込みをやり直します");
+          delay(1000);
+        }
+        selfMaybeStop(selfupd::Stop::Copied);
+        r = s.next;
+        r.ph = selfupd::Phase::Clean;
+        selfRecSave(r);
+        selfMaybeStop(selfupd::Stop::Clean);
+        ptflash::eraseOtadata();
+        Serial.println("[self] factory written: boot -> factory");
+        delay(100);
+        esp_restart();
+      case selfupd::Act::BootFactory:
+        selfRecSave(s.next);
+        ptflash::eraseOtadata();
+        esp_restart();
+    }
+    return;
+  }
+}
+
 // 初回（旧版の 3 面の表）の移し替え: 入っているアプリの中身は動かさず、区画を「中身＋余裕」へ縮め、空の区画は表から外す。
 // 電池 50% 以上か充電中のときだけ。冪等（途中で電源が切れても、次の起動で同じ表になる）。
 void maybeMigrate() {
@@ -1329,6 +1690,7 @@ void doBack() {
     case Screen::Diag: go(Screen::Menu); break;
     case Screen::Confirm: go(Screen::Detail); break;
     case Screen::ConfirmBoot: bootTarget = -1; go(Screen::Detail); break;
+    case Screen::ConfirmSelf: go(Screen::Menu); break;
     case Screen::Result: pendingBoot = -1; go(Screen::Home); break;
     case Screen::Setup: go(Screen::Menu); break;
   }
@@ -1381,6 +1743,13 @@ void dispatch(int id) {
       redraw();
       break;
     case M_DIAG: setNotice(""); refreshFree(); go(Screen::Diag); break;
+    case M_SELF:
+      if (selfNewer()) { setNotice(""); go(Screen::ConfirmSelf); break; }
+      if (connectWifi()) { checkLauncher(); ctl::wifiOff(); }
+      if (selfNewer()) go(Screen::ConfirmSelf);
+      else redraw();
+      break;
+    case C_SELFGO: selfUpdateRun(false, selfupd::Stop::None); break;
     case M_SENDDIAG: {
       bool ok = connectWifi() && sendDiag();
       if (ok) setNotice(tx::kNtDiagSent);
@@ -1500,6 +1869,7 @@ void handleInput(const ui::Input &in) {
 void serialHelp() {
   Serial.println("ControlDeck launcher " LAUNCHER_VERSION);
   Serial.println("commands: ver | slots | pt | ledger | wifi | sd | diag | perf | erase <ota_N の N> | prov {json} | prov test | help");
+  Serial.println("selfupdate status | check | set <url> <size> <sha256> <version> | run [--force] [--stop-after download|trial|half|copied|clean]");
 #if defined(BOARD_CORES3)
   Serial.println("sd files: caps | ls [-r] <dir> | put <path> <size> <crc32> | get <path> | sha <path> | rm <path> | mkdir <path> | install <id> | boot <id>");
 #endif
@@ -1685,6 +2055,61 @@ void serialCommand(String line) {
       Serial.printf("perf progress frame_us=%u\n", avg(s0, s1, 10));
     }
     render();   // 元の画面へ戻す
+  } else if (line == "selfupdate status") {
+    selfupd::Rec r;
+    bool act = selfRecLoad(r);
+    const esp_partition_t *run = esp_ota_get_running_partition();
+    const esp_partition_t *fac = factoryPart();
+    Serial.printf("launcher %s board=%s mark=%s\n", LAUNCHER_VERSION, LAUNCHER_BOARD, kSelfMark);
+    Serial.printf("running off=0x%06X sub=0x%02X (%s)  factory off=0x%06X size=0x%06X\n", run ? (unsigned)run->address : 0, run ? run->subtype : 0,
+                  act ? (selfRunning(r) == selfupd::Running::Staging ? "staging" : (selfRunning(r) == selfupd::Running::Factory ? "factory" : "other"))
+                      : (run && run->subtype == ESP_PARTITION_SUBTYPE_APP_FACTORY ? "factory" : "other"),
+                  fac ? (unsigned)fac->address : 0, fac ? (unsigned)fac->size : 0);
+    if (act) Serial.printf("record phase=%s off=0x%06X part=0x%06X size=%u tmp=%d tries=%u boots=%u fail=%d ver=%s from=%s sha=%s\n", selfupd::phaseName(r.ph), (unsigned)r.off,
+                           (unsigned)r.part, (unsigned)r.size, r.tmp, r.tries, r.boots, r.fail, r.ver.c_str(), r.from.c_str(), r.sha.c_str());
+    else Serial.println("record none");
+    Serial.printf("offer known=%d version=%s size=%u sha=%s url=%s newer=%d stop-after=%s\n", selfKnown, selfOffer.version.c_str(), (unsigned)selfOffer.size,
+                  selfOffer.sha256.c_str(), selfOffer.url.c_str(), selfNewer(), ledger::get("sus").c_str());
+  } else if (line == "selfupdate check") {
+    if (!cfg.ready()) { Serial.println("ERR not provisioned"); return; }
+    bool ok = connectWifi() && checkLauncher();
+    ctl::wifiOff();
+    if (!ok) Serial.println("ERR " + noticeErr);
+    else if (selfKnown == 0) Serial.println("OK none");
+    else Serial.printf("OK version=%s size=%u sha=%s url=%s newer=%d\n", selfOffer.version.c_str(), (unsigned)selfOffer.size, selfOffer.sha256.c_str(),
+                       ctl::launcherBinUrl(cfg, selfOffer).c_str(), selfNewer());
+    redraw();
+  } else if (line.startsWith("selfupdate set ")) {   // 試験用: ControlDeck の口の代わりに、配信を手で与える（url は http の絶対の住所）
+    String a = line.substring(15);
+    a.trim();
+    int s1 = a.indexOf(' '), s2 = a.indexOf(' ', s1 + 1), s3 = a.indexOf(' ', s2 + 1);
+    if (s1 <= 0 || s2 <= s1 || s3 <= s2) { Serial.println("ERR usage: selfupdate set <url> <size> <sha256> <version>"); return; }
+    ctl::LauncherOffer o;
+    o.url = a.substring(0, s1);
+    o.size = a.substring(s1 + 1, s2).toInt();
+    o.sha256 = a.substring(s2 + 1, s3);
+    o.sha256.toLowerCase();
+    o.version = a.substring(s3 + 1);
+    o.version.trim();
+    if (o.size == 0 || o.sha256.length() != 64 || o.version.isEmpty()) { Serial.println("ERR bad offer"); return; }
+    selfOffer = o;
+    selfKnown = 1;
+    Serial.printf("OK offer version=%s newer=%d\n", o.version.c_str(), selfNewer());
+  } else if (line == "selfupdate run" || line.startsWith("selfupdate run ")) {
+    bool force = line.indexOf("--force") >= 0;
+    selfupd::Stop stop = selfupd::Stop::None;
+    int k = line.indexOf("--stop-after ");
+    if (k >= 0) {
+      String st = line.substring(k + 13);
+      int sp = st.indexOf(' ');
+      if (sp > 0) st = st.substring(0, sp);
+      stop = selfupd::parseStop(st.c_str());
+      if (stop == selfupd::Stop::None) { Serial.println("ERR stage: download|trial|half|copied|clean"); return; }
+    }
+    Serial.println("RUNNING");
+    Serial.flush();
+    selfUpdateRun(force, stop);   // 成功すると再起動して戻らない
+    Serial.println("ERR " + (lastInstallMsg.startsWith("selfupdate failed") ? lastInstallMsg : noticeErr));
   } else if (line.startsWith("erase ")) {
     int i = line.substring(6).toInt();
     if (i < 0 || i >= (int)slots.size()) { Serial.println("bad slot"); return; }
@@ -1788,6 +2213,7 @@ void setBright(uint8_t v) { M5.Display.setBrightness(v); }
 }  // namespace
 
 void setup() {
+  selfUpdateEarly();   // 自己更新の写しで動くときの起動の回数（画面の部品より前。新しい版が初期化で落ちても factory へ戻れる）
   auto c = M5.config();
   c.output_power = false;
   M5.begin(c);
@@ -1811,6 +2237,8 @@ void setup() {
     cv.createSprite(M5.Display.width(), M5.Display.height());
   }
   store::load(cfg);
+  Serial.printf("[self] %s\n", kSelfMark);
+  selfUpdateOnBoot();   // 自己更新の続き（多くは再起動して戻らない）。区画を読む前に
   scanSlots();
   restoreClockFromRtc();
   maybeMigrate();   // 旧版の表なら、ここで区画表を書き換えて再起動する（戻らない）

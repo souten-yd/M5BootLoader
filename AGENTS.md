@@ -18,6 +18,7 @@
 - **ホームのアイコン**は、何もしなくても出る（id から決まる色と名前の頭文字）。絵（32×32 の RGB565）や色を渡すなら、SD の `app.json`・目録の `icon`・`color`（app-guide.md 5.1）。
 - ランチャーの画面の文言は `src/strings.h` の 1 か所。直したら `tools/uishot` で全画面を描いて確かめる（font に無い字は □ になる。`uishot --check` が見つける）。
 - ランチャーの描く時間は、**実機の `perf`（USB シリアル）で測る**。host（`uishot --bench`）の時間は実機を表さない（2026-12-08 実測: host 28µs の画面が CoreS3 で 135ms）。原因は **PSRAM のスプライトへの書き込みが遅い**こと（320×240 の塗りつぶしだけで 37ms）。CoreS3 は内蔵 RAM の帯 1 本に帯ごとに描き、StopWatch は変わった所だけ描いて送る。CPU は描く間だけ 240MHz、止まっている間は 80MHz（design.md 18.6）。推測で直さず、`perf` の内訳を見てから直す。
+- **ランチャー自身は Wi-Fi で更新できる**（メニュー › ランチャーのアップデート・design.md 19 章）。新しい像をアプリの領域の写しへ取り寄せ、写しから起動した新しいランチャーが factory を書く。途中で電源が切れても USB なしで続きを行う。判断は `src/selfupd.h`（host 試験 `test_selfupd` が全段の電源断を試す）。像にはランチャーの印 `CDLAUNCHER-SELF:1|<機種>|<版>|`（`main.cpp` の `kSelfMark`）を必ず残す。消すと Wi-Fi の更新で拒まれる。配信の口は ControlDeck の `GET /api/v1/companion/device/launcher?board=`（19.5）。
 - アプリには `shim/` の `launcher_shim.h`（と素材を使うなら `launcher_assets.h` ほか 3 本）を入れる。自分の OTA を持たない。
 - 機器へ書く前に、機器（MAC）・`fuser`・区画表を確かめる。`pio run -t upload` は使わない。nvs は動かさない。区画表を変える前に、全体のバックアップを取る。
 - 決まりや作り方が変わったら、app-guide.md とこのファイルを同じ PR で直す（読む人がいつも最新を読めるように）。

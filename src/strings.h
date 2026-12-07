@@ -168,7 +168,7 @@ constexpr const char *kNtCatalogFailFmt = "アプリ一覧を取得できませ�
 constexpr const char *kNtCatalogFmt = "アプリ %d 件";
 constexpr const char *kNtTableRead = "区画表を読み取れません";
 constexpr const char *kNtNoCatalog = "配信されていません";
-constexpr const char *kNtBlocked = "先にランチャーの更新（USB）が必要です";
+constexpr const char *kNtBlocked = "先にランチャーのアップデートが必要です（メニュー）";
 constexpr const char *kNtSdMissing = "SD カードにありません";
 constexpr const char *kNtSdNotFound = "SD カードが見つかりません";
 constexpr const char *kNtSdCountFmt = "SD カードにアプリ %d 件";
@@ -178,5 +178,44 @@ constexpr const char *kNtDiagSent = "ControlDeck へ送信しました";
 constexpr const char *kNtDiagFail = "送信できませんでした";
 constexpr const char *kNtTableWriteFail = "区画表を更新できませんでした。アプリだけ無効にしました";
 constexpr const char *kNtMigrateLater = "領域の整理は、充電中か電池 50% 以上のときに行います";
+
+
+// ---- ランチャーのアップデート（自己更新・design.md 19 章）
+constexpr const char *kMenuSelf = "ランチャーのアップデート";
+constexpr const char *kSelfName = "新しいランチャー";
+constexpr const char *kSelfAvailFmt = "v%s があります";
+constexpr const char *kSelfLatestFmt = "最新です（v%s）";
+constexpr const char *kSelfCheck = "新しい版を確認します";
+constexpr const char *kStMenuSelfFmt = "ランチャーのアップデートあり  v%s";
+constexpr const char *kNtSelfAvailFmt = "ランチャー v%s があります（メニュー）";
+constexpr const char *kNtSelfLatest = "ランチャーは最新です";
+constexpr const char *kNtSelfNone = "ランチャーの配信はありません";
+constexpr const char *kNtSelfFailFmt = "ランチャーの配信を確認できません: %s";
+constexpr const char *kSelfTitle = "ランチャーのアップデート";
+constexpr const char *kSelfFromToFmt = "v%s から v%s へ";
+constexpr const char *kSelfBody1 = "途中で数回、再起動します";
+constexpr const char *kSelfBody2 = "終わるまで電源を切らないでください";
+constexpr const char *kSelfGo = "アップデートする";
+constexpr const char *kPgSelfDownload = "ランチャーを取得中";
+constexpr const char *kPgSelfVerify = "ランチャーを照合中";
+constexpr const char *kPgSelfCopy = "ランチャーを書き込み中";
+constexpr const char *kPgSelfWait = "充電してください";
+constexpr const char *kPgSelfWaitFmt = "電池が %d%% です。アップデートの続きを待っています";
+constexpr const char *kResSelfOk = "アップデート完了";
+constexpr const char *kResSelfOkFmt = "ランチャーは v%s になりました。";
+constexpr const char *kResSelfFailed = "アップデート失敗";
+constexpr const char *kResSelfFailFmt = "ランチャーは v%s のままです。%s";
+constexpr const char *kSelfAborted = "新しいランチャーを起動できなかったため、元に戻しました。";
+constexpr const char *kSelfInterrupted = "途中で止まったため、取りやめました。もう一度お試しください。";
+constexpr const char *kSelfNotFactory = "いまは更新の途中です";
+constexpr const char *kRjBadOffer = "配信の情報が正しくありません";
+constexpr const char *kRjTooLarge = "ランチャーが大きすぎます";
+constexpr const char *kRjTooSmall = "ランチャーではありません";
+constexpr const char *kRjNotNewer = "新しい版ではありません";
+constexpr const char *kRjSha = "ダウンロードした内容が一致しません";
+constexpr const char *kRjNotImage = "ランチャーの検査に失敗しました";
+constexpr const char *kRjBoard = "別の機種のランチャーです";
+constexpr const char *kRjVersion = "版が配信の情報と違います";
+constexpr const char *kRjNoMark = "ランチャーではありません";
 
 }  // namespace tx
