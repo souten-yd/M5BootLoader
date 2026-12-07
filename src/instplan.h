@@ -1,0 +1,102 @@
+// アプリを入れる前の「どこへ書くか・表をどう変えるか」を 1 か所で決める（純粋な計算。host 試験: test/test_instplan.cpp）。
+// 決める順:
+//   1. 中身の無い面（画像ではない区画）は、空きとして数える。新しい区画を作るとき、その面は表から外れて空きへ戻る。
+//      （2026-12-08 CoreS3: 中身の無い ota_1（2.8MB）が表に残り、すき間しか空きに数えなかったので、入るはずのアプリが「入らない」になった）
+//   2. それでも入らなければ、SD に元がある別のアプリを、最後に使った順の古い方から空ける（applru.h）。
+//   3. 場所が決まらなければ、何も書かない（Decision::writes() は空）。
+// 書く範囲の安全（safe）: 書く範囲が、残す面（別のアプリ・同じアプリの古い面）や固定の区画に 1 バイトも重ならないこと。
+//   重なってよいのは、その場で更新する自分の面・空きとして数えた中身の無い面・空けると決めた面だけ。書く直前に実機でも確かめる。
+#pragma once
+#include <cstdint>
+#include <string>
+#include <vector>
+#include "applru.h"
+#include "ptable.h"
+
+namespace instplan {
+
+struct Slot {
+  uint32_t off = 0;      // 区画の開始位置
+  bool valid = false;    // 画像が入っている（先頭が 0xE9 で、アプリの記述が読める）
+  bool sameId = false;   // 入れようとしているアプリと同じ id
+  uint64_t used = 0;     // 最後に使った順序（applru::Cand と同じ）
+  bool backed = false;   // SD に元がある
+};
+
+struct Decision {
+  ptable::Plan plan;                 // kind == Failed なら入らない（何も書かない）
+  std::vector<uint32_t> reclaimed;   // 空きとして数えた、中身の無い面
+  std::vector<uint32_t> victims;     // 空けると決めた面（SD に元がある・古い順）
+  // 書く範囲（消して書く）。場所が決まらなければ空
+  std::vector<ptable::Range> writes() const {
+    std::vector<ptable::Range> w;
+    if (plan.kind != ptable::Kind::Failed) w.push_back({plan.off, plan.size});
+    return w;
+  }
+};
+
+inline bool has(const std::vector<uint32_t> &v, uint32_t x) {
+  for (uint32_t e : v)
+    if (e == x) return true;
+  return false;
+}
+
+// 中身の無い面を外した表（空きの計算・表示に使う）。oldOff（更新するアプリの今の面）は外さない
+inline ptable::Layout reclaimEmpty(const ptable::Layout &cur, const std::vector<Slot> &slots, int64_t oldOff, std::vector<uint32_t> *reclaimed = nullptr) {
+  ptable::Layout base = cur;
+  for (auto &s : slots) {
+    if (s.valid || (int64_t)s.off == oldOff) continue;
+    bool inTable = false;
+    for (auto &a : cur.apps) inTable |= a.offset == s.off;
+    if (!inTable) continue;
+    base = ptable::withoutApp(base, s.off);
+    if (reclaimed) reclaimed->push_back(s.off);
+  }
+  return base;
+}
+
+// oldOff = そのアプリが今入っている面（無ければ -1）。allowEvict = SD に元があるアプリを空けてよい（SD のある機種）
+inline Decision decide(const ptable::Layout &cur, const std::vector<Slot> &slots, int64_t oldOff, uint32_t binSize, bool allowEvict) {
+  Decision d;
+  ptable::Layout base = reclaimEmpty(cur, slots, oldOff, &d.reclaimed);
+  d.plan = ptable::planInstall(base, oldOff, binSize);
+  if (d.plan.kind == ptable::Kind::Failed && allowEvict) {
+    std::vector<applru::Cand> cands;
+    for (auto &s : slots)
+      if (s.valid && !s.sameId) cands.push_back({s.off, s.used, s.backed});
+    std::vector<uint32_t> victims;
+    if (applru::chooseVictims(base, oldOff, binSize, cands, victims) && !victims.empty()) {
+      ptable::Layout reduced = base;
+      for (uint32_t v : victims) reduced = ptable::withoutApp(reduced, v);
+      ptable::Plan p = ptable::planInstall(reduced, oldOff, binSize);
+      if (p.kind != ptable::Kind::Failed) {
+        d.plan = p;
+        d.victims = victims;
+      }
+    }
+  }
+  if (d.plan.kind == ptable::Kind::InPlace) d.plan.next = cur;   // その場で更新するときは、表を書き換えない（中身の無い面もそのまま）
+  return d;
+}
+
+// 書く範囲が安全か。安全でなければ why に理由
+inline bool safe(const ptable::Layout &cur, const Decision &d, std::string &why) {
+  for (auto &w : d.writes()) {
+    uint64_t w0 = w.off, w1 = (uint64_t)w.off + w.size;
+    if (w.size == 0 || w0 < cur.area.start || w1 > cur.area.end) { why = "書く範囲がアプリの領域の外です"; return false; }
+    for (auto &f : cur.fixed)
+      if (f.offset < w1 && (uint64_t)f.offset + f.size > w0) { why = "書く範囲が固定の区画 " + ptable::nameOf(f) + " に重なります"; return false; }
+    for (auto &a : cur.apps) {
+      if (!(a.offset < w1 && (uint64_t)a.offset + a.size > w0)) continue;
+      bool own = d.plan.kind == ptable::Kind::InPlace && a.offset == w.off && a.size == w.size;
+      if (own || has(d.reclaimed, a.offset) || has(d.victims, a.offset)) continue;
+      char b[96];
+      snprintf(b, sizeof(b), "書く範囲が、残す面（0x%06X）に重なります", (unsigned)a.offset);
+      why = b;
+      return false;
+    }
+  }
+  return true;
+}
+
+}  // namespace instplan
