@@ -8,6 +8,7 @@
 //             （旧）s0〜s3 = 面の番号の名乗り・last・A_<id>: 旧版のアプリが書く。起動のたびに読み取って上へ移し、消す。stay = アプリから戻ってきた印、req = 更新を頼まれた印、
 //             h<offset> = その区画に入れた像の sha256（SD の版との比較用）、u<offset> = その区画を最後に使った順序（LRU・seq の値）、seq = 使った順序の通し番号、
 //             auto = 自動起動（1=入）、sn = 最後に時刻を合わせた epoch
+//   cdenv  : v / board / launcher / sd / net / id / abase   起動の直前にランチャーが書く「今の環境」（アプリの shim が読む。鍵・パスワードは写さない）。書くのは envstore::publish
 //   cdcomp : 0.4.x のコンパニオンの設定。無いときだけ読んで cdwifi / cdctl へ取り込む。ランチャーで変えたら写しも書く
 //            （コンパニオンが cdwifi / cdctl を読むようになるまでの移行の間だけ）。
 #pragma once
@@ -172,3 +173,29 @@ constexpr uint32_t kNone = 0xFFFFFFFFu;
 inline uint32_t lastOff() { return getU("lastoff", kNone); }
 
 }  // namespace ledger
+
+// 起動するアプリへ渡す環境（cdenv）。アプリの shim（launcher_env.h）が読む。値が変わったときだけ書く（NVS の書き込みを増やさない）。
+// 鍵・パスワードは写さない（アプリは cdwifi / cdctl を直に読む）。net は「そろっているか」だけで、つながるかは試さない（起動を遅くしない）。
+namespace envstore {
+
+inline String assetBase(const String &url, const String &id) {
+  String u = url;
+  while (u.endsWith("/")) u.remove(u.length() - 1);
+  return u + "/api/v1/companion/device/apps/" + id + "/data";
+}
+
+inline void publish(const char *board, const char *launcher, bool sd, bool net, const String &id, const String &url) {
+  String abase = net ? assetBase(url, id) : String("");
+  Preferences p;
+  if (!p.begin("cdenv", false)) return;
+  if (p.getUChar("v", 0) != 1) p.putUChar("v", 1);
+  if (p.getString("board", "") != board) p.putString("board", board);
+  if (p.getString("launcher", "") != launcher) p.putString("launcher", launcher);
+  if (p.getUChar("sd", 255) != (sd ? 1 : 0)) p.putUChar("sd", sd ? 1 : 0);
+  if (p.getUChar("net", 255) != (net ? 1 : 0)) p.putUChar("net", net ? 1 : 0);
+  if (p.getString("id", "") != id) p.putString("id", id);
+  if (p.getString("abase", "") != abase) p.putString("abase", abase);
+  p.end();
+}
+
+}  // namespace envstore
