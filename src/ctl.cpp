@@ -1,0 +1,161 @@
+#include "ctl.h"
+#include "sdcat.h"
+#include "boardq.h"
+#include <HTTPClient.h>
+#include <WiFi.h>
+#ifndef LAUNCHER_NO_TLS
+#include <WiFiClientSecure.h>
+#endif
+
+namespace ctl {
+namespace {
+WiFiClient plain;
+#ifndef LAUNCHER_NO_TLS
+WiFiClientSecure secure;
+#endif
+
+bool beginHttp(HTTPClient &http, const String &url) {
+#ifndef LAUNCHER_NO_TLS
+  if (url.startsWith("https://")) {
+    secure.setInsecure();   // LAN 内の自己署名を想定（コンパニオンと同じ。固定は未対応・第 2 段の署名で補う）
+    return http.begin(secure, url);
+  }
+#else
+  if (url.startsWith("https://")) return false;   // TLS なしのビルド（http の LAN のみ）
+#endif
+  return http.begin(plain, url);
+}
+String api(const Cfg &c, const String &path) { return c.url + "/api/v1/companion/device" + path; }
+// 自分の機種を付ける（ControlDeck は機種の bin があるアプリだけを返す。board を知らない古い ControlDeck は無視する）
+String withBoard(const String &url) { return String(boardq::withBoard(url.c_str(), boardq::kBoard).c_str()); }
+void authorize(HTTPClient &http, const Cfg &c) {
+  http.addHeader("Authorization", "Bearer " + c.key);
+  http.addHeader("User-Agent", String("ControlDeckLauncher/") + LAUNCHER_VERSION);
+  http.addHeader("X-Firmware", String("launcher-") + LAUNCHER_VERSION);
+}
+String detailOf(const String &body, int code) {
+  JsonDocument doc;
+  if (!deserializeJson(doc, body) && doc["detail"].is<const char *>()) return String((const char *)doc["detail"]);
+  if (code <= 0) return String("通信できません（") + HTTPClient::errorToString(code) + "）";
+  return String("エラー ") + code;
+}
+}  // namespace
+
+bool wifiConnect(const Cfg &c, uint32_t timeoutMs) {
+  if (WiFi.status() == WL_CONNECTED) return true;
+  WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);   // 大きな受信を安定させる。使い終わったら wifiOff
+  // 同じ名前の AP が複数あるとき（初期名の SSID・中継器・メッシュ）、既定の速いスキャンは最初に見つけた AP につなぎ、
+  // 弱い方を選ぶと鍵の交換が時間切れ（reason 15）になる（2026-12-06 StopWatch）。全チャンネルを調べて最も強い AP へ。
+  WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
+  WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
+  WiFi.begin(c.ssid.c_str(), c.pass.c_str());
+  uint32_t t0 = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - t0 < timeoutMs) delay(50);
+  return WiFi.status() == WL_CONNECTED;
+}
+
+void wifiOff() {
+  WiFi.disconnect(true, false);
+  WiFi.mode(WIFI_OFF);
+}
+
+int fetchApps(const Cfg &c, std::vector<App> &out, String &error) {
+  out.clear();
+  HTTPClient http;
+  if (!beginHttp(http, withBoard(api(c, "/apps")))) {
+    error = "アドレスが正しくありません";
+    return -1;
+  }
+  http.setTimeout(10000);
+  authorize(http, c);
+  int code = http.GET();
+  String resp = code > 0 ? http.getString() : String();
+  http.end();
+  if (code != 200) {
+    error = detailOf(resp, code);
+    return -1;
+  }
+  JsonDocument doc;
+  if (deserializeJson(doc, resp) || !doc["apps"].is<JsonArray>()) {
+    error = "アプリ一覧を読み取れません";
+    return -1;
+  }
+  for (JsonObject o : doc["apps"].as<JsonArray>()) {
+    if (!boardq::forBoard(o["board"] | "", boardq::kBoard)) continue;   // 別の機種の版は入れない（board なしは StopWatch 用）
+    App a;
+    a.id = String((const char *)(o["id"] | ""));
+    a.name = String((const char *)(o["name"] | ""));
+    a.version = String((const char *)(o["version"] | ""));
+    a.sha256 = String((const char *)(o["sha256"] | ""));
+    a.url = String((const char *)(o["url"] | ""));
+    a.minLauncher = String((const char *)(o["min_launcher"] | ""));
+    a.size = o["size"] | 0;
+    a.icon = sdcat::decodeIcon(o["icon"] | "");   // 任意。形が違えば空（色と頭文字のアイコンになる）
+    a.color = o["color"] | "";
+    if (a.id.isEmpty() || a.version.isEmpty() || a.sha256.length() != 64 || a.size == 0) continue;   // 欠けた項目は入れない
+    if (a.name.isEmpty()) a.name = a.id;
+    out.push_back(a);
+    if (out.size() >= 8) break;
+  }
+  return (int)out.size();
+}
+
+bool fetchTime(const Cfg &c, uint32_t &now, int &tzMin, String &error) {
+  HTTPClient http;
+  if (!beginHttp(http, api(c, "/status"))) {
+    error = "アドレスが正しくありません";
+    return false;
+  }
+  http.setTimeout(10000);
+  authorize(http, c);
+  int code = http.GET();
+  String resp = code > 0 ? http.getString() : String();
+  http.end();
+  if (code != 200) {
+    error = detailOf(resp, code);
+    return false;
+  }
+  JsonDocument doc;
+  if (deserializeJson(doc, resp)) {
+    error = "応答を読めません";
+    return false;
+  }
+  now = doc["now"] | 0;
+  tzMin = doc["utc_offset_min"] | 540;
+  return true;
+}
+
+bool postDiag(const Cfg &c, const String &json) {
+  HTTPClient http;
+  if (!beginHttp(http, api(c, "/diag"))) return false;
+  http.setTimeout(10000);
+  http.addHeader("Content-Type", "application/json");
+  authorize(http, c);
+  int code = http.POST(json);
+  http.end();
+  return code == 202;
+}
+
+String binUrl(const Cfg &c, const App &a) {
+  const String &u = a.url;
+  if (u.startsWith("http://") || u.startsWith("https://")) return withBoard(u);
+  if (u.startsWith("/api/")) return withBoard(c.url + u);
+  if (u.startsWith("/companion/")) return withBoard(c.url + "/api/v1" + u);
+  if (u.startsWith("/")) return withBoard(c.url + u);
+  return withBoard(api(c, "/apps/" + a.id + "/bin"));
+}
+
+int cmpVer(const String &a, const String &b) {
+  int i = 0, j = 0;
+  for (int k = 0; k < 4; k++) {
+    int x = 0, y = 0;
+    while (i < (int)a.length() && isDigit(a[i])) x = x * 10 + (a[i++] - '0');
+    while (j < (int)b.length() && isDigit(b[j])) y = y * 10 + (b[j++] - '0');
+    if (x != y) return x > y ? 1 : -1;
+    if (i < (int)a.length() && a[i] == '.') i++;
+    if (j < (int)b.length() && b[j] == '.') j++;
+  }
+  return 0;
+}
+}  // namespace ctl

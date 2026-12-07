@@ -1,0 +1,10 @@
+# ランチャー入りの M5Stack CoreS3（16MB）の区画表（設計: docs/design.md 14 章）
+# 注意: `pio run -t upload` は使わない（boot_app0 を 0xe000 へ書くため nvs を壊す）。最初の配置は tools/cores3_install.py（PC から USB）。
+# nvs・otadata・coredump は出荷（コンパニオン）の表と同じ位置・大きさ。各アプリの設定が nvs にあるので動かさない。
+# launcher は工場の面（otadata が空なら起動する）。0x10000 から 0x2C0000（2.75MB）。ここから後ろ 0x2D0000〜0xFF0000 がアプリの領域で、
+# ランチャーが自分で ota_N を切り出して表を書き換える（src/ptable.h。StopWatch と同じ）。アプリの置き方は道具（cores3_install.py）が決める。
+# Name,    Type, SubType, Offset,   Size
+nvs,       data, nvs,     0x9000,   0x5000
+otadata,   data, ota,     0xe000,   0x2000
+launcher,  app,  factory, 0x10000,  0x2C0000
+coredump,  data, coredump,0xff0000, 0x10000

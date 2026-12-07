@@ -1,5 +1,7 @@
 # M5BootLoader
 
+> **このランチャーで動くアプリ・ゲームを作るときは、まず [docs/app-guide.md](docs/app-guide.md) を読んでください**（両機種を同時に作る・素材の 3 つの道・入れ方・決まり）。決まりの一覧は [AGENTS.md](AGENTS.md)。
+
 M5Stack 用の小さなランチャー（最小の BIOS）。フラッシュの factory 区画に常駐し、ota 区画に入れた複数のアプリを一覧から選んで起動・入れ替え・削除できます。アプリがリセットされるとランチャーへ戻ります（「1 回きりの起動」）。
 
 ## 対応機種
@@ -13,11 +15,12 @@ M5Stack 用の小さなランチャー（最小の BIOS）。フラッシュの 
 
 - 一覧からアプリを選んで起動。直前に使ったアプリの自動起動（1.5 秒の画面で止められる）
 - Wi-Fi 経由でアプリの目録を取り、入れる・更新する・削除する（sha256 を確かめる）。目録の取得先は「ControlDeck 互換の目録 API」（`/api/v1/companion/device/apps` など）
-- CoreS3: マイクロ SD の `/apps/<id>/app.bin`（と `app.json`）から入れて起動
+- CoreS3: マイクロ SD の `/apps/<id>/app.bin`（と `app.json`）から入れて起動。SD が正本で、面が足りなければ古いものから空ける（LRU）。SD へは USB シリアル（`tools/sdctl.py`）で書く（design.md 15 章）
+- Wi-Fi・ControlDeck の住所・鍵は USB シリアルの `prov` で書く（ControlDeck の 設定 › コンパニオン機器 › USB でつないで登録が送る）。機器の上の設定ページ・Wi-Fi 転送・USB ストレージは 2026-12-06 に廃止（design.md 16 章）
 - アプリの区画を中身の大きさに合わせて持つ（区画表をランチャーが書き換える）
 - アプリ側は `shim/launcher_shim.h` を入れ、`setup()` の最初で `launcher::begin("<id>", VERSION)` を呼ぶだけ。リセットでランチャーへ戻れる
 
-設計の詳細は [docs/design.md](docs/design.md)。
+設計の詳細は [docs/design.md](docs/design.md)。**入れる・書く・直すときの決まりは [docs/rules.md](docs/rules.md)**（書く前の確かめ・アプリ側の shim・困ったときの戻し方）。
 
 ## 入れ方（概要）
 
@@ -39,7 +42,15 @@ pio run -e stopwatch      # StopWatch
 pio run -e cores3         # CoreS3
 ```
 
-host の単体試験（区画表・画面配置・SD の決まり・CoreS3 の配置の道具）:
+画面を host で描く（実機なし。全画面を PNG に。M5GFX は `pio run` で入った `.pio/libdeps` のものを使う）:
+
+```
+cmake -S tools/uishot -B build/uishot && cmake --build build/uishot -j
+build/uishot/uishot /tmp/shots        # after_stopwatch_*.png・after_cores3_*.png
+build/uishot/uishot --check           # 丸い画面の外に描いていないか・文言に font に無い字が無いか（ctest の uishot_check と同じ）
+```
+
+host の単体試験（区画表・画面配置・ホームのアイコン・SD の決まり・CoreS3 の配置の道具）:
 
 ```
 pio pkg install -e stopwatch      # gen_esp32part.py を使う試験のため（GEN_ESP32PART で場所を指定してもよい）

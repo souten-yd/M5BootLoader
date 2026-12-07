@@ -1,0 +1,263 @@
+// 素材（絵・音・ステージ）を、SD・ストリーミング・本体（埋め込み）のどれから読むか自動で決める共通の部品。設計: docs/app-guide.md 4 章。
+// 使い方（これだけ）:
+//     static const launcher::assets::Builtin kBuiltin[] = {{"logo.bin", kLogo, sizeof(kLogo)}, ...};   // 基本の素材（無くても動く道）
+//     launcher::assets::begin("myapp", kBuiltin, sizeof(kBuiltin) / sizeof(kBuiltin[0]));              // setup() で 1 回
+//     uint32_t n; if (launcher::assets::size("logo.bin", n)) launcher::assets::read("logo.bin", 0, buf, n);
+// 道の順は launcher_plan.h（SD があれば SD → net ならストリーミング → 本体）。起動したときにランチャーが書いた環境（launcher_env.h）で決まる。
+// 途中の道が失敗したら次へ進む。Wi-Fi への接続は、ストリーミングが要るときに部品が行う（時間切れあり・失敗してもしばらく試さない）。
+// 照合（sha256・CRC32）はアプリが manifest で確かめる（部品は大きさだけ照合する）。値（鍵・パスワード）はログに出さない。
+// CoreS3 の SD は画面と同じ SPI: SPI.begin(36,35,37,4)・SD.begin(4,SPI,20000000) は 1 度だけ。SPI.end() は呼ばない。読む前に画面の転送を終わらせる。
+#pragma once
+#include <Arduino.h>
+#include <FS.h>
+#include <HTTPClient.h>
+#include <M5Unified.h>
+#include <SD.h>
+#include <SPI.h>
+#include <WiFi.h>
+#include <WiFiClientSecure.h>
+#include <string.h>
+#include "launcher_chain.h"
+#include "launcher_env.h"
+#include "launcher_plan.h"
+
+namespace launcher {
+namespace assets {
+
+struct Builtin {
+  const char *path;
+  const uint8_t *data;
+  uint32_t size;
+};
+
+namespace detail {
+
+inline String norm(const char *path) {   // 先頭の / を除く
+  while (*path == '/') path++;
+  return String(path);
+}
+inline bool safe(const String &p) { return p.length() && p.indexOf("..") < 0; }
+
+// ---- SD（/apps/<id>/data/<path>）
+struct SdSource : Source, Sink {
+  String root;   // "/apps/<id>/data/"
+  bool mounted() {
+    if (SD.cardType() != CARD_NONE) return true;
+    static bool spiDone = false;   // 1 度だけ。SPI.end() は呼ばない（画面と共有のバス）
+    if (!spiDone) { SPI.begin(36, 35, 37, 4); spiDone = true; }
+    return SD.begin(4, SPI, 20000000) && SD.cardType() != CARD_NONE;
+  }
+  static void quiesce() { M5.Display.waitDMA(); M5.Display.endWrite(); }
+  bool size(const char *path, uint32_t &n) override {
+    String p = norm(path);
+    if (!safe(p)) return false;
+    quiesce();
+    if (!mounted()) return false;
+    File f = SD.open((root + p).c_str());
+    if (!f || f.isDirectory()) return false;
+    n = (uint32_t)f.size();
+    f.close();
+    return true;
+  }
+  bool read(const char *path, uint32_t off, void *out, size_t n) override {
+    String p = norm(path);
+    if (!safe(p)) return false;
+    quiesce();
+    if (!mounted()) return false;
+    File f = SD.open((root + p).c_str());
+    if (!f || f.isDirectory()) return false;
+    bool ok = (uint32_t)f.size() >= off + n && f.seek(off);
+    if (ok) {
+      size_t done = 0;
+      while (done < n) {
+        int r = f.read((uint8_t *)out + done, n - done);
+        if (r <= 0) break;
+        done += r;
+      }
+      ok = done == n;
+    }
+    f.close();
+    return ok;
+  }
+  // HTTP で取った全体を残す（一時名へ書いて改名。途中で切れた欠けファイルを正しいものと誤らない）
+  bool put(const char *path, const void *data, uint32_t n) override {
+    String p = norm(path);
+    if (!safe(p)) return false;
+    quiesce();
+    if (!mounted()) return false;
+    String full = root + p, tmp = full + ".part";
+    for (int i = 1; i < (int)full.length(); i++)   // 途中のフォルダを作る
+      if (full[i] == '/') SD.mkdir(full.substring(0, i).c_str());
+    File f = SD.open(tmp.c_str(), FILE_WRITE);
+    if (!f) return false;
+    bool ok = f.write((const uint8_t *)data, n) == n;
+    f.close();
+    if (ok) { SD.remove(full.c_str()); ok = SD.rename(tmp.c_str(), full.c_str()); }
+    if (!ok) SD.remove(tmp.c_str());
+    return ok;
+  }
+};
+
+// ---- ストリーミング（<abase>/<path>。機器の鍵で Bearer）
+struct HttpSource : Source {
+  String base, ssid, pass, key;
+  uint32_t failUntil = 0;   // Wi-Fi が繋がらなかったら、しばらく試さない（読むたびに待たない）
+  String szPath;
+  uint32_t szVal = 0;
+  bool szOk = false;
+
+  bool online() {
+    if (WiFi.status() == WL_CONNECTED) return true;
+    if (failUntil && (int32_t)(millis() - failUntil) < 0) return false;
+    WiFi.mode(WIFI_STA);
+    WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
+    WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
+    WiFi.begin(ssid.c_str(), pass.c_str());
+    uint32_t t0 = millis();
+    while (WiFi.status() != WL_CONNECTED && millis() - t0 < 10000) delay(50);
+    if (WiFi.status() == WL_CONNECTED) { failUntil = 0; return true; }
+    failUntil = millis() + 30000;
+    return false;
+  }
+  // 1 回の GET。Range の指定があれば付ける。code と、Content-Range の全体の大きさ（あれば）を返す。ボディは out へ n バイトまで（off 0 で 200 が返ったら先頭から）
+  bool get(const String &p, bool ranged, uint32_t from, uint32_t to, uint32_t skipOnFull, uint8_t *out, size_t n, uint32_t *total) {
+    if (!online()) return false;
+    String url = base + "/" + p;
+    WiFiClient plain;
+    WiFiClientSecure secure;
+    HTTPClient http;
+    http.setTimeout(8000);
+    bool began;
+    if (url.startsWith("https://")) { secure.setInsecure(); began = http.begin(secure, url); }
+    else began = http.begin(plain, url);
+    if (!began) return false;
+    http.addHeader("Authorization", "Bearer " + key);
+    if (ranged) http.addHeader("Range", String("bytes=") + from + "-" + to);
+    const char *keys[] = {"Content-Range"};
+    http.collectHeaders(keys, 1);
+    int code = http.GET();
+    bool ok = false;
+    if (code == 206 || code == 200) {
+      if (total) {
+        *total = 0;
+        String cr = http.header("Content-Range");   // "bytes 0-0/1234"
+        int sl = cr.lastIndexOf('/');
+        if (sl >= 0) *total = (uint32_t)cr.substring(sl + 1).toInt();
+        else if (code == 200) *total = (uint32_t)http.getSize();
+      }
+      if (out && n) {
+        WiFiClient *st = http.getStreamPtr();
+        uint32_t skip = code == 200 ? skipOnFull : 0;   // Range を無視された: 先頭から捨てて追いつく
+        uint8_t sink[256];
+        uint32_t t0 = millis();
+        while (skip && millis() - t0 < 15000) {
+          int r = st->readBytes(sink, skip < sizeof(sink) ? skip : sizeof(sink));
+          if (r <= 0) break;
+          skip -= r;
+        }
+        size_t done = 0;
+        if (!skip) {
+          while (done < n && millis() - t0 < 15000) {
+            int r = st->readBytes(out + done, n - done);
+            if (r <= 0) break;
+            done += r;
+          }
+        }
+        ok = !skip && done == n;
+      } else ok = true;
+    }
+    http.end();
+    return ok;
+  }
+  bool size(const char *path, uint32_t &n) override {
+    String p = norm(path);
+    if (!safe(p)) return false;
+    if (szOk && szPath == p) { n = szVal; return true; }
+    uint32_t total = 0;
+    if (!get(p, true, 0, 0, 0, nullptr, 0, &total) || total == 0) return false;
+    szPath = p; szVal = total; szOk = true;
+    n = total;
+    return true;
+  }
+  bool read(const char *path, uint32_t off, void *out, size_t n) override {
+    String p = norm(path);
+    if (!safe(p) || n == 0) return false;
+    uint32_t total = 0;
+    if (size(path, total) && off + n > total) return false;   // 大きさの照合
+    return get(p, true, off, off + n - 1, off, (uint8_t *)out, n, nullptr);
+  }
+};
+
+// ---- 本体（アプリが渡す表）
+struct BuiltinSource : Source {
+  const Builtin *tbl = nullptr;
+  size_t cnt = 0;
+  const Builtin *find(const char *path) const {
+    String p = norm(path);
+    for (size_t i = 0; i < cnt; i++)
+      if (p == norm(tbl[i].path)) return &tbl[i];
+    return nullptr;
+  }
+  bool size(const char *path, uint32_t &n) override {
+    const Builtin *b = find(path);
+    if (!b) return false;
+    n = b->size;
+    return true;
+  }
+  bool read(const char *path, uint32_t off, void *out, size_t n) override {
+    const Builtin *b = find(path);
+    if (!b || (uint64_t)off + n > b->size) return false;
+    memcpy(out, b->data + off, n);
+    return true;
+  }
+};
+
+struct State {
+  SdSource sd;
+  HttpSource http;
+  BuiltinSource builtin;
+  Chain chain;
+  Env env;
+  bool began = false;
+};
+inline State &st() { static State s; return s; }
+
+inline bool boardHasSd() {
+  auto b = M5.getBoard();
+  return b == m5::board_t::board_M5StackCoreS3 || b == m5::board_t::board_M5StackCoreS3SE;
+}
+
+}  // namespace detail
+
+// setup() で 1 回。id は台帳の名乗り（launcher::begin と同じ）。table は基本の素材（なくてもよい）。
+// sdWriteback: CoreS3 でストリーミングで取った素材を SD へ残す（既定は入。次からは SD から読める）
+inline void begin(const char *id, const Builtin *table = nullptr, size_t n = 0, bool sdWriteback = true) {
+  auto &s = detail::st();
+  s.env = env();
+  Net net = readNet();
+  bool hasSd = s.env.fromLauncher ? s.env.board == "cores3" : detail::boardHasSd();
+  bool sdOk = s.env.fromLauncher ? s.env.sd : hasSd;   // 単体: 自分で SD を試す（失敗したら次の道へ落ちる）
+  bool netOk = s.env.fromLauncher ? s.env.net : net.ready();
+  s.sd.root = String("/apps/") + id + "/data/";
+  // 取り寄せ先: ランチャーが同じ id で渡した abase を優先。違う id・空なら自分で組み立てる（url が無ければ空＝ストリーミングは使わない）
+  s.http.base = (s.env.fromLauncher && s.env.abase.length() && s.env.id == id) ? s.env.abase
+              : (net.url.length() ? assetBase(net.url, id) : String(""));
+  s.http.ssid = net.ssid; s.http.pass = net.pass; s.http.key = net.key;
+  s.builtin.tbl = table; s.builtin.cnt = n;
+  s.chain = Chain();
+  s.chain.src[(int)Route::Sd] = &s.sd;
+  s.chain.src[(int)Route::Http] = &s.http;
+  s.chain.src[(int)Route::Builtin] = &s.builtin;
+  s.chain.plan = plan(hasSd, sdOk, netOk && net.ready() && s.http.base.length());
+  if (sdWriteback && hasSd) s.chain.sink = &s.sd;
+  s.began = true;
+  Serial.printf("[assets] %s: from=%s sd=%d net=%d routes=%d\n", id, s.env.fromLauncher ? "launcher" : "standalone", sdOk, netOk, s.chain.plan.n);
+}
+
+inline bool size(const char *path, uint32_t &n) { auto &s = detail::st(); return s.began && s.chain.size(path, n); }
+inline bool read(const char *path, uint32_t off, void *out, size_t n) { auto &s = detail::st(); return s.began && s.chain.read(path, off, out, n); }
+// 最後に成功した道（診断・画面の表示用）。0=SD 1=ストリーミング 2=本体、取れていなければ -1
+inline int lastRoute() { auto &s = detail::st(); return s.chain.hasLast ? (int)s.chain.last : -1; }
+
+}  // namespace assets
+}  // namespace launcher
