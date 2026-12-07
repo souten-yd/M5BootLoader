@@ -239,14 +239,16 @@ inline void begin(const char *id, const Builtin *table = nullptr, size_t n = 0, 
   bool sdOk = s.env.fromLauncher ? s.env.sd : hasSd;   // 単体: 自分で SD を試す（失敗したら次の道へ落ちる）
   bool netOk = s.env.fromLauncher ? s.env.net : net.ready();
   s.sd.root = String("/apps/") + id + "/data/";
-  s.http.base = (s.env.fromLauncher && s.env.abase.length() && s.env.id == id) ? s.env.abase : assetBase(net.url, id);
+  // 取り寄せ先: ランチャーが同じ id で渡した abase を優先。違う id・空なら自分で組み立てる（url が無ければ空＝ストリーミングは使わない）
+  s.http.base = (s.env.fromLauncher && s.env.abase.length() && s.env.id == id) ? s.env.abase
+              : (net.url.length() ? assetBase(net.url, id) : String(""));
   s.http.ssid = net.ssid; s.http.pass = net.pass; s.http.key = net.key;
   s.builtin.tbl = table; s.builtin.cnt = n;
   s.chain = Chain();
   s.chain.src[(int)Route::Sd] = &s.sd;
   s.chain.src[(int)Route::Http] = &s.http;
   s.chain.src[(int)Route::Builtin] = &s.builtin;
-  s.chain.plan = plan(hasSd, sdOk, netOk && net.ready());
+  s.chain.plan = plan(hasSd, sdOk, netOk && net.ready() && s.http.base.length());
   if (sdWriteback && hasSd) s.chain.sink = &s.sd;
   s.began = true;
   Serial.printf("[assets] %s: from=%s sd=%d net=%d routes=%d\n", id, s.env.fromLauncher ? "launcher" : "standalone", sdOk, netOk, s.chain.plan.n);

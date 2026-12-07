@@ -185,7 +185,7 @@ inline String assetBase(const String &url, const String &id) {
 }
 
 inline void publish(const char *board, const char *launcher, bool sd, bool net, const String &id, const String &url) {
-  String abase = net ? assetBase(url, id) : String("");
+  String abase = (net && id.length()) ? assetBase(url, id) : String("");   // 名乗りの無いアプリ（id 空）には取り寄せ先を渡さない
   Preferences p;
   if (!p.begin("cdenv", false)) return;
   if (p.getUChar("v", 0) != 1) p.putUChar("v", 1);
