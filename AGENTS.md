@@ -15,6 +15,9 @@
 - **素材を届ける 3 つの方法を、最初から用意する**: 本体（像に埋め込む基本の素材）・SD（CoreS3）・ストリーミング（ControlDeck／LAN から HTTP）。どれも使えないときは基本の素材で動き続ける（2026-12-07 利用者の決定）。
 - **どの道を使うかは自動（利用者は設定しない）。** ランチャーが起動の直前に環境を NVS `cdenv`（`v`・`board`・`launcher`・`sd`・`net`・`id`・`abase`。鍵は写さない）へ書き、アプリは shim の `launcher::assets::begin(id, 表, 数)` と `launcher::assets::read(...)` を呼ぶだけ。道の順は SD → ストリーミング → 本体（`shim/launcher_plan.h`）。`cdenv` が無い（古いランチャー・単体）ときは、部品が自分で SD と `cdwifi`・`cdctl` を調べて同じ順に落ちる。詳しくは app-guide.md 4.2。
 - **StopWatch の IMU は画面に対して 90 度ずれて付いている。** 傾きを使うアプリは `M5.begin()` の直後に `M5.Imu.setAxisOrder(axis_y_pos, axis_x_neg, axis_z_pos)` を StopWatch だけで呼ぶ（CoreS3 は要らない）。詳しくは app-guide.md 2.1（2026-12-07 利用者の指摘・実測）。
+- **ホームのアイコン**は、何もしなくても出る（id から決まる色と名前の頭文字）。絵（32×32 の RGB565）や色を渡すなら、SD の `app.json`・目録の `icon`・`color`（app-guide.md 5.1）。
+- ランチャーの画面の文言は `src/strings.h` の 1 か所。直したら `tools/uishot` で全画面を描いて確かめる（font に無い字は □ になる。`uishot --check` が見つける）。
+- ランチャーの描く時間は、**実機の `perf`（USB シリアル）で測る**。host（`uishot --bench`）の時間は実機を表さない（2026-12-08 実測: host 28µs の画面が CoreS3 で 135ms）。原因は **PSRAM のスプライトへの書き込みが遅い**こと（320×240 の塗りつぶしだけで 37ms）。CoreS3 は内蔵 RAM の帯 1 本に帯ごとに描き、StopWatch は変わった所だけ描いて送る。CPU は描く間だけ 240MHz、止まっている間は 80MHz（design.md 18.6）。推測で直さず、`perf` の内訳を見てから直す。
 - アプリには `shim/` の `launcher_shim.h`（と素材を使うなら `launcher_assets.h` ほか 3 本）を入れる。自分の OTA を持たない。
 - 機器へ書く前に、機器（MAC）・`fuser`・区画表を確かめる。`pio run -t upload` は使わない。nvs は動かさない。区画表を変える前に、全体のバックアップを取る。
 - 決まりや作り方が変わったら、app-guide.md とこのファイルを同じ PR で直す（読む人がいつも最新を読めるように）。

@@ -1,20 +1,26 @@
 // ControlDeck ランチャー（最小の BIOS）v2。設計: docs/design.md
 // 役目: 待ち受け（時刻・日付・電池）／アプリの一覧（入っている・更新あり・未導入）／入れる・更新する／起動（自動・選んで・前の版で）／
 //       設定の表示（Wi-Fi・住所・組み付けは ControlDeck が USB で書く: prov）／診断（画面・ControlDeck・USB シリアル）／アプリの領域の管理（区画表を時計の中で書き換える）。
-// 操作は全画面「大きいボタンを縦に並べたリスト」。フォーカスの行が 1 つ見え、スイッチ（黄・青）でもタッチでも同じ操作ができる（input_m5.h・ui.h）。
+// 画面: ホームはアイコン式（StopWatch = 横のカルーセル・CoreS3 = 3×2 の格子）。詳細・メニューは大きい行のリスト。
+// スイッチ（黄・青）でもタッチでも同じ操作ができる（input_m5.h・input_cores3.h・ui.h）。絵は draw.h、文言は strings.h、色と頭文字は icon.h。
 #include <M5Unified.h>
 #include <Preferences.h>
 #include <WiFi.h>
+#include <esp_heap_caps.h>
 #include <esp_ota_ops.h>
 #include <esp_partition.h>
 #include <esp_sntp.h>
 #include <esp_system.h>
 #include <sys/time.h>
+#include <cstdarg>
+#include <map>
 #include <string>
 #include <vector>
 #include "applru.h"
 #include "board.h"
 #include "ctl.h"
+#include "draw.h"
+#include "icon.h"
 #include "image.h"
 #if defined(BOARD_CORES3)
 #include "input_cores3.h"
@@ -30,11 +36,13 @@
 #include "sdlock.h"
 #include "ptflash.h"
 #include "store.h"
+#include "strings.h"
 #include "ui.h"
 
 namespace {
-constexpr uint16_t C_BG = 0x0000, C_FG = 0xFFFF, C_DIM = 0x7BEF, C_ACCENT = 0x07FF, C_WARN = 0xFD20, C_ERR = 0xF800, C_OK = 0x07E0;
-constexpr uint16_t C_CARD = 0x0841, C_BTN = 0x2945, C_FOCUS = 0xFFE0, C_GO = 0x0320;
+// 色は draw.h の 1 か所（ここは短い別名）
+constexpr uint16_t C_FG = draw::kFg, C_DIM = draw::kDim, C_ACCENT = draw::kAccent, C_WARN = draw::kWarn, C_ERR = draw::kErr, C_OK = draw::kOk;
+constexpr uint16_t C_BTN = draw::kBtn, C_GO = draw::kGo, C_DANGER = draw::kDanger;
 constexpr uint32_t AUTO_SPLASH_MS = 1500;   // 起動の最初にランチャーに留まれる時間
 constexpr uint32_t AUTO_SPLASH_USB_MS = 10000;   // PC が USB から再起動させたときの待ち（命令が届けば留まる）
 constexpr int kMaxSlots = ptable::kMaxApps;
@@ -69,24 +77,19 @@ struct Err { uint32_t t; String m; } errRing[20];
 int errCount = 0;
 
 M5Canvas cv(&M5.Display);
-enum class Screen { Clock, Apps, Detail, Menu, Diag, Setup, Result, Confirm, ConfirmBoot } screen = Screen::Clock;
+enum class Screen { Clock, Home, Detail, Menu, Diag, Setup, Result, Confirm, ConfirmBoot } screen = Screen::Clock;
 enum Bid { B_NONE, B_BOOT, B_INSTALL, B_PREV, B_DEL, B_BACK, B_TO_APPS, M_OPEN, M_SETUP, M_REFRESH, M_TIME, M_AUTO, M_DIAG, M_SENDDIAG, M_SDSCAN, R_BOOT, C_DELDO, C_BOOTGO, B_SDBOOT, C_INFO, B_ROW0 = 100 };
 
-struct Item { String l1, l2; int id = C_INFO; uint16_t col = C_BTN, l2col = C_DIM; bool en = true; bool iconSlot = false; const uint16_t *icon = nullptr; };   // iconSlot = 左にアイコンの枠（一覧）。icon が無ければ頭文字
-struct View {
-  String title;
-  uint16_t titleCol = C_ACCENT;
-  String info[2];
-  uint16_t infoCol[2] = {C_DIM, C_DIM};
-  std::vector<String> body;   // firstSlot >= 1 の画面の本文（折り返しは描くときに）
-  uint16_t bodyCol = C_FG;
-  int firstSlot = 0;
-  std::vector<Item> items;
-  bool pinned = true;
-  Item pin;
-  int initFocus = 0;           // -1 = 固定の行
-  bool clock = false;
-} view;
+using draw::Item;
+using draw::View;
+View view;
+draw::Home home;                      // ホームの選択・ページ・動きの途中のずれ
+std::vector<ui::IconPos> homeIcons;   // 直近に描いたカルーセルのアイコン（タップの当たり）
+std::vector<ui::Cell> homeCells;      // 直近に描いた格子のタイル
+bool homeInit = false;
+bool animating = false;               // カルーセルが滑っている最中
+float animFrom = 0;
+uint32_t animT0 = 0;
 ui::ListNav nav;
 std::vector<ui::Cell> curCells;
 bool navReset = true;
@@ -97,7 +100,7 @@ int bootTarget = -1;    // 「戻れないアプリです」の確認の対象�
 int pendingBoot = -1;   // 入れた直後に「この版で起動」できる区画の開始位置（-1 = なし）
 String resultTitle, resultLine;
 bool resultOk = true;
-std::vector<String> resultBody;
+std::vector<std::string> resultBody;
 bool failedBoot = false;      // 前の起動が確認できなかった・異常終了した
 String failedReason;
 uint32_t lastAct = 0;
@@ -133,7 +136,9 @@ int batteryPct() { return M5.Power.getBatteryLevel(); }
 bool charging() { return M5.Power.isCharging(); }
 String batteryRefusal() {
   if (charging() || batteryPct() >= 50) return "";
-  return String("電池が ") + batteryPct() + "% です。充電するか 50% 以上にしてください";
+  char b[160];
+  snprintf(b, sizeof(b), tx::kNtBatteryFmt, batteryPct());
+  return b;
 }
 
 // ------------------------------------------------------------ 区画表（flash の今の表）
@@ -329,6 +334,11 @@ const ctl::App *findCat(const String &id) {
   return nullptr;
 }
 
+String unknownName(uint32_t off) {
+  char b[96];
+  snprintf(b, sizeof(b), tx::kUnknownAppFmt, hex6(off).c_str());
+  return b;
+}
 void buildRows() {
   rows.clear();
   auto add = [&](const String &id, const String &fallbackName) {
@@ -352,7 +362,7 @@ void buildRows() {
     rows.push_back(r);
   };
   for (size_t i = 0; i < slots.size(); i++)
-    if (slots[i].valid) add(slots[i].id, slots[i].known ? slots[i].id : String("不明のアプリ（") + hex6(slots[i].off) + "）");
+    if (slots[i].valid) add(slots[i].id, slots[i].known ? slots[i].id : unknownName(slots[i].off));
   for (auto &a : catalog) add(a.id, a.name);
   for (auto &a : sdApps) add(String(a.id.c_str()), String(a.name.c_str()));
   for (auto &a : sdApps)
@@ -475,305 +485,283 @@ bool syncTime(String &how) {
   return done;
 }
 
-// ------------------------------------------------------------ 描く部品
+// ------------------------------------------------------------ 描く（絵の中身は draw.h。ここは機器の状態を集めて渡すだけ）
+// 描く間だけ CPU を 240MHz に上げ、終わったら 80MHz に戻す（2026-12-08 司令塔の判断。止まっている間は 80MHz のまま＝電池）。
+// 上げるのは描画の入口（render ほか）。戻すのは loop() の先頭（滑りの途中は戻さない）と、長い処理に入る前の showProgress の終わり
+bool cpuBoosted = false;
+void cpuFast() {
+  if (!cpuBoosted) { setCpuFrequencyMhz(240); cpuBoosted = true; }
+}
+void cpuSlow() {
+  if (cpuBoosted) { setCpuFrequencyMhz(80); cpuBoosted = false; }
+}
+// 帯ごとに描く方式（CoreS3）。画面のスプライトを PSRAM に置くと、書くだけで遅い（2026-12-08 実測: 320×240 の塗りつぶしだけで 37ms。
+// 56px のアイコン 1 つを写すのに 5ms）。内蔵 RAM に全画面（150KB）は置けないので、内蔵 RAM の帯（320×80・51KB）を 1 本だけ持ち、
+// 画面を上から帯ごとに「同じ描画をもう一度走らせて → 送る」。cv は全画面の大きさのまま、切り抜きを帯に合わせ、メモリの先頭を帯の分だけずらす
+// （帯の外へは切り抜きで書かれない）。一部だけ直すときも、その範囲を含む帯だけ同じように描いて送る（前の絵は持っていない）。
+// strip が無い（StopWatch・確保できなかった）ときは、PSRAM の全画面のスプライトに描く従来の方式
+uint8_t *strip = nullptr;
+constexpr int kStripRows = 80;
+void bindStrip(int y0, int rows) {
+  cv.setBuffer(strip - (ptrdiff_t)y0 * B.w * 2, B.w, B.h, 16);
+  cv.setClipRect(0, y0, B.w, rows);
+}
 // 画面への転送は SD と同じ SPI バスを使う。SD を触る区間と直列にする（sdlock.h）
-void pushScreen() {
+void pushScreen() {   // 全画面のスプライトのときだけ使う
   sdlock::Guard g;
   cv.pushSprite(0, 0);
 }
-void popChar(String &t) {   // UTF-8 の 1 文字を末尾から消す
-  while (t.length() && (t[t.length() - 1] & 0xC0) == 0x80) t.remove(t.length() - 1);
-  if (t.length()) t.remove(t.length() - 1);
+// 画面の一部（帯）だけを送る。送る量が 1 コマの時間を決めるので、変わった所だけにする
+// （StopWatch のパネルは偶数の位置・幅でしか受け取らない。偶数へ広げる。M5GFX のフレームバッファも偶数へ広げて送る）
+void pushRect(int x, int y, int w, int h) {
+  if (x < 0) { w += x; x = 0; }
+  if (y < 0) { h += y; y = 0; }
+  if (B.round) {
+    x &= ~1; y &= ~1;
+    w = (w + 2) & ~1; h = (h + 2) & ~1;
+  }
+  if (x + w > B.w) w = B.w - x;
+  if (y + h > B.h) h = B.h - y;
+  if (w <= 0 || h <= 0) return;
+  sdlock::Guard g;
+  M5.Display.setClipRect(x, y, w, h);
+  cv.pushSprite(0, 0);
+  M5.Display.clearClipRect();
 }
-String fit(const String &s, int maxW) {   // 今の font で幅に収める（収まらなければ末尾を … にする）
-  if (cv.textWidth(s) <= maxW) return s;
-  String t = s;
-  while (t.length() > 1 && cv.textWidth(t + "…") > maxW) popChar(t);
-  return t + "…";
+// 帯ごとに描く方式: 範囲 (x, y, w, h) を含む帯を、fn（画面を全部描く関数）で描いて送る。push = false なら描くだけ（計測用）
+template <typename F>
+void paint(int x, int y, int w, int h, F fn, bool push = true) {
+  if (x < 0) { w += x; x = 0; }
+  if (y < 0) { h += y; y = 0; }
+  if (x + w > B.w) w = B.w - x;
+  if (y + h > B.h) h = B.h - y;
+  for (int ys = y; ys < y + h; ys += kStripRows) {
+    int rows = min(kStripRows, y + h - ys);
+    bindStrip(ys, rows);
+    draw::shown() = draw::kShownNone;   // 前の絵は無い。必ず全部描かせる
+    fn();
+    if (push) pushRect(x, ys, w, rows);
+  }
 }
-std::vector<String> wrap(const String &s, int firstY, int lineH, int fontH, int maxLines) {   // 丸の幅に合わせて折り返す
-  std::vector<String> out;
-  String cur;
-  for (int i = 0; i < (int)s.length();) {
-    int n = 1;
-    unsigned char c = s[i];
-    if (c >= 0xF0) n = 4; else if (c >= 0xE0) n = 3; else if (c >= 0xC0) n = 2;
-    String ch = s.substring(i, i + n);
-    int maxW = ui::textWidthAt(B, firstY + (int)out.size() * lineH, fontH);
-    if (ch == "\n" || cv.textWidth(cur + ch) > maxW) {
-      out.push_back(cur);
-      cur = ch == "\n" ? "" : ch;
-      if ((int)out.size() >= maxLines) return out;
-    } else {
-      cur += ch;
-    }
-    i += n;
-  }
-  if (cur.length() && (int)out.size() < maxLines) out.push_back(cur);
-  return out;
-}
-
-void drawCell(const ui::Cell &c, const Item &it, bool focused) {
-  const ui::Rect &r = c.r;
-  uint16_t fill = it.en ? it.col : C_CARD;
-  int rad = SMALL ? 8 : 12, bw = SMALL ? 3 : 4;
-  cv.fillRoundRect(r.x, r.y, r.w, r.h, rad, fill);
-  if (focused) {   // 太い枠。色だけに頼らない
-    for (int k = 0; k < bw; k++) cv.drawRoundRect(r.x + k, r.y + k, r.w - 2 * k, r.h - 2 * k, rad - k, C_FOCUS);
-  }
-  cv.setTextDatum(middle_left);
-  int tw = r.w - (SMALL ? 24 : 36);
-  int px = SMALL ? 12 : 18;
-  if (it.iconSlot) {   // 左の 32×32: SD の app.json の絵、無ければ頭文字
-    int ix = r.x + 8, iy = r.y + (r.h - 32) / 2;
-    if (it.icon) {
-      cv.pushImage(ix, iy, 32, 32, it.icon);
-    } else {
-      cv.fillRoundRect(ix, iy, 32, 32, 6, C_BTN);
-      String ch;
-      for (int i = 0; i < (int)it.l1.length() && (i == 0 || (it.l1[i] & 0xC0) == 0x80); i++) ch += it.l1[i];
-      if (it.l1.startsWith("! ") && it.l1.length() > 2) { ch = ""; for (int i = 2; i < (int)it.l1.length() && (i == 2 || (it.l1[i] & 0xC0) == 0x80); i++) ch += it.l1[i]; }
-      cv.setFont(&fonts::lgfxJapanGothicP_20);
-      cv.setTextColor(C_ACCENT);
-      cv.setTextDatum(middle_center);
-      cv.drawString(ch, ix + 16, iy + 16);
-      cv.setTextDatum(middle_left);
-    }
-    px += 40;
-    tw -= 40;
-  }
-  if (it.l2.isEmpty()) {
-    cv.setFont(SMALL ? &fonts::lgfxJapanGothicP_20 : &fonts::lgfxJapanGothicP_24);
-    cv.setTextColor(it.en ? C_FG : C_DIM);
-    cv.setTextDatum(middle_center);
-    cv.drawString(fit(it.l1, tw), r.x + r.w / 2, r.y + r.h / 2);
-  } else {
-    cv.setFont(SMALL ? &fonts::lgfxJapanGothicP_20 : &fonts::lgfxJapanGothicP_24);
-    cv.setTextColor(it.en ? C_FG : C_DIM);
-    cv.drawString(fit(it.l1, tw), r.x + px, r.y + (SMALL ? 14 : 22));
-    cv.setFont(SMALL ? &fonts::lgfxJapanGothicP_16 : &fonts::lgfxJapanGothicP_20);
-    cv.setTextColor(it.l2col);
-    cv.drawString(fit(it.l2, tw), r.x + px, r.y + (SMALL ? 35 : 46));
-  }
+std::string S(const String &s) { return std::string(s.c_str()); }
+String tf(const char *fmt, ...) {   // 文言の表（strings.h）の %s・%d を埋める
+  char b[256];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(b, sizeof(b), fmt, ap);
+  va_end(ap);
+  return String(b);
 }
 
-// 画面の下の帯（CoreS3）: 前・次・決定・戻る。押している間は色を変える（reader.pressedBtn）。高さは ui::kCoreS3.barH（44px）
-void drawBar() {
+// 決定の手応え（StopWatch）。短く 1 回。待たせる処理（Wi-Fi・再起動）の前に必ず止めて戻る
+void hapticTick() {
+  if (!board::kHasHaptic) return;
+  static int8_t can = -1;
+  if (can < 0) can = (M5.Power.getPowerOutputCaps() & m5::Power_Class::cap_set_vibration) ? 1 : 0;
+  if (!can) return;
+  M5.Power.setVibration(140);
+  delay(18);
+  M5.Power.setVibration(0);
+}
+
+draw::Status status() {
+  draw::Status st;
+  struct tm t;
+  localTm(t);
+  st.timeKnown = clockKnown();
+  st.hh = t.tm_hour;
+  st.mm = t.tm_min;
+  st.date = S(tf(tx::kDateFmt, t.tm_mon + 1, t.tm_mday, tx::kWeekdays[t.tm_wday % 7]));
+  // 電池は I2C で読む。動きの途中のコマごとに読まない（2 秒は前の値を使う）
+  static uint32_t readAt = 0;
+  static int pct = 0;
+  static bool chg = false;
+  if (!readAt || millis() - readAt > 2000) { pct = batteryPct(); chg = charging(); readAt = millis() | 1; }
+  st.battery = pct;
+  st.charging = chg;
+  st.noticeErr = noticeErr.length() > 0;
+  st.notice = S(st.noticeErr ? noticeErr : notice);
+  if (failedBoot) st.warn = S(failedReason);
 #if defined(BOARD_CORES3)
-  static const char *labels[ui::kBarButtons] = {"前", "次", "決定", "戻る"};
-  auto rs = ui::barRects(B);
-  cv.setFont(&fonts::lgfxJapanGothicP_20);
-  cv.setTextDatum(middle_center);
-  for (size_t i = 0; i < rs.size(); i++) {
-    bool on = reader.pressedBtn == (int)i;
-    uint16_t fill = on ? C_FOCUS : (i == 2 ? C_GO : C_BTN);
-    cv.fillRoundRect(rs[i].x, rs[i].y, rs[i].w, rs[i].h, 8, fill);
-    cv.setTextColor(on ? C_BG : C_FG);
-    cv.drawString(labels[i], rs[i].x + rs[i].w / 2, rs[i].y + rs[i].h / 2);
-  }
+  st.pressedBtn = reader.barOn ? reader.pressedBtn : -1;
+#endif
+  return st;
+}
+
+const draw::Caps kCaps = {board::kHasButtons, board::kHasBar, board::kHasPinnedRow};
+bool reader_barOn() {
+#if defined(BOARD_CORES3)
+  return reader.barOn;
+#else
+  return false;
 #endif
 }
 
-void drawClockFaceSmall() {   // 0〜90 の帯（その下に行が 2 つ）。上の 1 行は電池、異常で戻ったときはその理由
-  struct tm t;
-  localTm(t);
-  bool known = clockKnown();
-  cv.setTextDatum(middle_center);
-  cv.setFont(&fonts::lgfxJapanGothicP_16);
-  if (failedBoot) {
-    cv.setTextColor(C_WARN);
-    cv.drawString(fit(failedReason, ui::textWidthAt(B, 10, 16)), CX, 10);
-  } else {
-    char bat[40];
-    snprintf(bat, sizeof(bat), "電池 %d%%%s", batteryPct(), charging() ? " 充電中" : "");
-    cv.setTextColor(batteryPct() < 20 && !charging() ? C_ERR : C_DIM);
-    cv.drawString(bat, CX, 10);
-  }
-  cv.setTextColor(known ? C_FG : C_DIM);
-  cv.setFont(&fonts::Font7);
-  cv.setTextSize(1);
-  char b[16];
-  if (known) snprintf(b, sizeof(b), "%02d:%02d", t.tm_hour, t.tm_min);
-  else snprintf(b, sizeof(b), "--:--");
-  cv.drawString(b, CX, 44);
-  cv.setFont(&fonts::lgfxJapanGothicP_20);
-  static const char *wd[] = {"日", "月", "火", "水", "木", "金", "土"};
-  if (known) {
-    char d[32];
-    snprintf(d, sizeof(d), "%d月%d日（%s）", t.tm_mon + 1, t.tm_mday, wd[t.tm_wday % 7]);
-    cv.setTextColor(C_ACCENT);
-    cv.drawString(d, CX, 78);
-  } else {
-    cv.setTextColor(C_WARN);
-    cv.drawString("時刻を合わせてください", CX, 78);
+bool fullNext = false;   // 次の描画は必ず全部（知らせを消した直後など、部分だけでは古い表示が残るとき）
+void pushDirty(const draw::Dirty &d) {
+  if (d.full) { pushScreen(); return; }
+  for (int i = 0; i < d.n; i++) pushRect(d.r[i].x, d.r[i].y, d.r[i].w, d.r[i].h);
+}
+void composeCore() {   // 今の画面を全部描く
+  draw::Status st = status();
+  switch (view.kind) {
+    case draw::Kind::Clock: curCells = draw::clock(cv, B, kCaps, view, nav, st); break;
+    case draw::Kind::Home:
+      if (B.round) homeIcons = draw::homeCarousel(cv, B, view, home, st);
+      else homeCells = draw::homeGrid(cv, B, view, home, st);
+      break;
+    default: curCells = draw::list(cv, B, kCaps, view, nav, st); break;
   }
 }
-
-void drawClockFace() {
-  if (SMALL) { drawClockFaceSmall(); return; }
-  struct tm t;
-  localTm(t);
-  bool known = clockKnown();
-  cv.setTextDatum(middle_center);
-  cv.setTextColor(known ? C_FG : C_DIM);
-  cv.setFont(&fonts::Font7);
-  cv.setTextSize(2);
-  char b[16];
-  if (known) snprintf(b, sizeof(b), "%02d:%02d", t.tm_hour, t.tm_min);
-  else snprintf(b, sizeof(b), "--:--");
-  cv.drawString(b, CX, 104);
-  cv.setTextSize(1);
-  cv.setFont(&fonts::lgfxJapanGothicP_28);
-  static const char *wd[] = {"日", "月", "火", "水", "木", "金", "土"};
-  if (known) {
-    char d[32];
-    snprintf(d, sizeof(d), "%d月%d日（%s）", t.tm_mon + 1, t.tm_mday, wd[t.tm_wday % 7]);
-    cv.setTextColor(C_ACCENT);
-    cv.drawString(d, CX, 168);
-  } else {
-    cv.setTextColor(C_WARN);
-    cv.drawString("時刻を合わせてください", CX, 168);
-  }
-  cv.setFont(&fonts::lgfxJapanGothicP_24);
-  char bat[40];
-  snprintf(bat, sizeof(bat), "電池 %d%%%s", batteryPct(), charging() ? " 充電中" : "");
-  cv.setTextColor(batteryPct() < 20 && !charging() ? C_ERR : C_FG);
-  cv.drawString(bat, CX, 204);
-  if (failedBoot) {
-    cv.setFont(&fonts::lgfxJapanGothicP_16);
-    cv.setTextColor(C_WARN);
-    cv.drawString(fit(failedReason, ui::textWidthAt(B, 226, 16)), CX, 226);
-  }
+void compose() {   // 描くだけ（転送はしない。計測用）
+  fullNext = false;
+  if (strip) { paint(0, 0, B.w, B.h, composeCore, false); return; }
+  draw::shown() = draw::kShownNone;   // ホームも必ず全部描く
+  composeCore();
 }
-
-void render() {
-  cv.fillScreen(C_BG);
-  if (view.clock) {
-    drawClockFace();
-  } else {
-    cv.setTextDatum(middle_center);
-    cv.setFont(SMALL ? &fonts::lgfxJapanGothicP_20 : &fonts::lgfxJapanGothicP_24);
-    cv.setTextColor(view.titleCol);
-    cv.drawString(fit(view.title, ui::textWidthAt(B, B.titleY, SMALL ? 20 : 24)), CX, B.titleY);
-    cv.setFont(&fonts::lgfxJapanGothicP_16);
-    if (SMALL) {   // 見出しの下の 1 行（y=30）。info を並べて 1 行にする（通知があれば下で置き換える）
-      String sub = view.info[0];
-      if (view.info[1].length()) sub += (sub.length() ? "  " : "") + view.info[1];
-      cv.setTextColor(view.info[0].length() ? view.infoCol[0] : view.infoCol[1]);
-      if (sub.length()) cv.drawString(fit(sub, ui::textWidthAt(B, 30, 16)), CX, 30);
+void render() {   // 全部描いて送る
+  cpuFast();
+  fullNext = false;
+  if (strip) { paint(0, 0, B.w, B.h, composeCore); return; }
+  draw::shown() = draw::kShownNone;
+  composeCore();
+  pushScreen();
+}
+// ホームの一部だけを描いて送る（parts は draw::Part の組）。滑りの途中・分の変わり目・押した手応えに使う
+void renderHome(unsigned parts, int onlyItem = -1) {
+  if (view.kind != draw::Kind::Home || fullNext || draw::shown() != (B.round ? draw::kShownCarousel : draw::kShownGrid)) { render(); return; }
+  cpuFast();
+  if (strip) {   // 帯ごとに描く方式: 変わる範囲だけ、全部描く関数で描き直す
+    if (B.round) { render(); return; }
+    if (onlyItem >= 0) {
+      ui::Rect r = {0, 0, 0, 0};
+      for (auto &c : homeCells)
+        if (c.item == onlyItem) r = c.r;
+      if (r.w > 0) paint(r.x, r.y, r.w, r.h, composeCore);
+    } else if (parts == draw::kTop) {
+      paint(0, 0, B.w, ui::kGridTop, composeCore);
     } else {
-      for (int i = 0; i < 2; i++) {
-        if (view.info[i].isEmpty()) continue;
-        int y = 72 + i * 22;
-        cv.setTextColor(view.infoCol[i]);
-        cv.drawString(fit(view.info[i], ui::textWidthAt(B, y, 16)), CX, y);
-      }
+      render();
     }
-    if (!view.body.empty()) {
-      cv.setFont(SMALL ? &fonts::lgfxJapanGothicP_16 : &fonts::lgfxJapanGothicP_20);
-      cv.setTextColor(view.bodyCol);
-      for (size_t i = 0; i < view.body.size(); i++) cv.drawString(view.body[i], CX, SMALL ? 36 + (int)i * 22 : 72 + (int)i * 24);
-    }
-  }
-  int count = (int)view.items.size();
-  curCells = ui::cells(B, count, view.pinned && board::kHasPinnedRow, nav.top, view.firstSlot);
-  for (auto &c : curCells) drawCell(c, c.pinned ? view.pin : view.items[c.item], c.item == nav.focus);
-  int vis = B.slots - view.firstSlot;
-  if (count > vis) {   // 一覧の位置（細い棒）
-    int y0 = ui::slotY(B, view.firstSlot), h = vis * B.rowH + (vis - 1) * B.gap;
-    int x = SMALL ? W - 5 : (W + ui::rowMaxW(B)) / 2 + 6;
-    cv.fillRoundRect(x, y0, SMALL ? 3 : 4, h, 2, C_CARD);
-    int th = max(12, h * vis / count), ty = y0 + (h - th) * nav.top / max(1, count - vis);
-    cv.fillRoundRect(x, ty, SMALL ? 3 : 4, th, 2, C_DIM);
-  }
-  if (SMALL) {   // 通知は見出しの下の 1 行を置き換える（時計の面は一番上の行）
-    if (notice.length() || noticeErr.length()) {
-      int ny = view.clock ? 10 : 30;
-      cv.fillRect(0, ny - 9, W, 18, C_BG);
-      cv.setFont(&fonts::lgfxJapanGothicP_16);
-      cv.setTextDatum(middle_center);
-      cv.setTextColor(noticeErr.length() ? C_ERR : C_WARN);
-      cv.drawString(fit(noticeErr.length() ? noticeErr : notice, ui::textWidthAt(B, ny, 16)), CX, ny);
-    }
-    if (board::kHasBar) drawBar();
-    pushScreen();
     return;
   }
-  // 操作の早見（画面の下の端）。通知があるときは 1 行目を通知にする
-  cv.setFont(&fonts::lgfxJapanGothicP_16);
-  cv.setTextDatum(middle_center);
-  int hw = ui::textWidthAt(B, B.hintY, 16);
-  if (notice.length() || noticeErr.length()) {
-    cv.setTextColor(noticeErr.length() ? C_ERR : C_WARN);
-    cv.drawString(fit(noticeErr.length() ? noticeErr : notice, hw), CX, B.hintY);
-  } else if (board::kHasButtons) {
-    cv.setTextColor(C_DIM);
-    cv.drawString("黄  短押し:次へ  長押し:前へ", CX, B.hintY);
+  draw::Status st = status();
+  if (B.round) {
+    homeIcons = draw::homeCarousel(cv, B, view, home, st, parts);
+    if (parts & draw::kTop) pushRect(0, 0, B.w, draw::kCarTopH);
+    if ((parts & draw::kIcons) && (parts & draw::kLabel)) pushRect(0, draw::kCarIconsY0, B.w, draw::kCarLabelY1 - draw::kCarIconsY0);
+    else if (parts & draw::kIcons) pushRect(0, draw::kCarIconsY0, B.w, draw::kCarIconsY1 - draw::kCarIconsY0);
+    else if (parts & draw::kLabel) pushRect(0, draw::kCarLabelY0, B.w, draw::kCarLabelY1 - draw::kCarLabelY0);
+    if (parts & draw::kLegend) pushRect(0, draw::kCarLegendY0, B.w, draw::kCarLegendY1 - draw::kCarLegendY0);
+    return;
   }
-  if (board::kHasButtons) {
-    cv.setTextColor(C_DIM);
-    cv.drawString("青  短押し:決定  長押し:戻る", CX, B.hintY + B.hintDy);
+  homeCells = draw::homeGrid(cv, B, view, home, st, parts, onlyItem);
+  if (onlyItem >= 0) {
+    for (auto &c : homeCells)
+      if (c.item == onlyItem) pushRect(c.r.x, c.r.y, c.r.w, c.r.h);
+  } else if (parts == draw::kTop) {
+    pushRect(0, 0, B.w, ui::kGridTop);
+  } else {
+    pushScreen();
   }
-  pushScreen();
+}
+// 一覧・時計で選択が動いただけのとき: 変わった 2 行だけ描いて送る。一覧が送られた（top が動いた）ときは全部描く
+void renderMove(int oldFocus, int oldTop) {
+  bool listShown = draw::shown() == draw::kShownList || draw::shown() == draw::kShownClock;
+  if (view.kind == draw::Kind::Home || nav.top != oldTop || curCells.empty() || fullNext || !listShown) { render(); return; }
+  if (nav.focus == oldFocus) return;
+  cpuFast();
+  int y0 = B.h, y1 = 0;
+  if (strip) {
+    for (auto &c : curCells)
+      if (c.item == oldFocus || c.item == nav.focus) { y0 = min(y0, c.r.y); y1 = max(y1, c.r.y + c.r.h); }
+    if (y1 > y0) paint(0, y0, B.w, y1 - y0, composeCore);
+    else render();
+    return;
+  }
+  draw::rowsOnly(cv, B, view, curCells, nav.focus, oldFocus, nav.focus, y0, y1);
+  if (y1 > y0) pushRect(0, y0, B.w, y1 - y0);
+  else render();
+}
+// 下の帯（CoreS3）の押し色だけを描き直す
+void renderBar() {
+  if (draw::shown() != draw::kShownList || !reader_barOn() || fullNext || B.barH <= 0) { render(); return; }
+  cpuFast();
+  if (strip) { paint(0, B.h - B.barH, B.w, B.barH, composeCore); return; }
+  cv.fillRect(0, B.h - B.barH, B.w, B.barH, draw::kBg);
+  draw::bar(cv, B, status());
+  pushRect(0, B.h - B.barH, B.w, B.barH);
 }
 
 // 長い処理の途中経過（描画だけ。入力は受けない）
 void showProgress(const String &title, const String &line, float frac = -1) {
-  if (SMALL) {
-    cv.fillScreen(C_BG);
-    cv.setTextDatum(middle_center);
-    cv.setFont(&fonts::lgfxJapanGothicP_24);
-    cv.setTextColor(C_ACCENT);
-    cv.drawString(fit(title, W - 20), CX, 64);
-    cv.setTextColor(C_FG);
-    cv.setFont(&fonts::lgfxJapanGothicP_20);
-    cv.drawString(fit(line, W - 20), CX, 108);
-    if (frac >= 0) {
-      cv.drawRoundRect(20, 140, W - 40, 24, 8, C_DIM);
-      cv.fillRoundRect(22, 142, (int)((W - 44) * constrain(frac, 0.f, 1.f)), 20, 6, C_ACCENT);
-      cv.drawString(String((int)(frac * 100)) + "%", CX, 190);
-    }
-    pushScreen();
-    return;
+  cpuFast();
+  if (strip) {   // 帯ごとに描く方式: 同じ題・同じ行で割合だけ進んだときは、棒と数字の範囲だけ
+    static String lastTitle, lastLine;
+    static float last = -1;
+    bool same = !B.round && draw::shown() == draw::kShownProgress && lastTitle == title && lastLine == line && frac >= 0 && last >= 0 && frac >= last;
+    lastTitle = title; lastLine = line; last = frac;
+    auto fn = [&] { draw::progress(cv, B, S(title), S(line), frac); };
+    if (same) paint(0, 128, B.w, 68, fn);
+    else paint(0, 0, B.w, B.h, fn);
+  } else {
+    pushDirty(draw::progress(cv, B, S(title), S(line), frac));
   }
-  cv.fillScreen(C_BG);
-  cv.setTextDatum(middle_center);
-  cv.setFont(&fonts::lgfxJapanGothicP_24);
-  cv.setTextColor(C_ACCENT);
-  cv.drawString(title, CX, 90);
-  cv.setTextColor(C_FG);
-  cv.drawString(fit(line, 340), CX, 200);
-  if (frac >= 0) {
-    cv.drawRoundRect(83, 250, 300, 24, 8, C_DIM);
-    cv.fillRoundRect(85, 252, (int)(296 * constrain(frac, 0.f, 1.f)), 20, 6, C_ACCENT);
-    cv.setFont(&fonts::lgfxJapanGothicP_20);
-    cv.drawString(String((int)(frac * 100)) + "%", CX, 300);
-  }
-  pushScreen();
+  cpuSlow();   // この後は長い処理（Wi-Fi・書き込み）。80MHz で進める
 }
 void progressCb(float f) {
   static int lastPct = -1;
   int pct = (int)(f * 100);
   if (pct == lastPct || (pct % 2)) return;   // 2% ごとに描く
   lastPct = pct;
-  showProgress("入れています", "電源を切らないでください", f);
+  showProgress(tx::kPgInstall, tx::kPgKeepPower, f);
 }
 
-// ------------------------------------------------------------ 画面（リストの中身）
+// ------------------------------------------------------------ 画面の中身
+// 前回の起動に失敗したアプリか
+bool failedHere(const Row &r) {
+  int ls = slotByOff(ledger::lastOff());
+  return failedBoot && ls >= 0 && slots[ls].id == r.id;
+}
+// ホームの状態の 1 行
 String stateText(const Row &r, uint16_t &col) {
-  if (r.blocked) { col = C_ERR; return "ランチャーの更新が必要（USB）"; }
-  String sdTag = r.sd ? String("  SD v") + r.sd->version.c_str() : String("");   // 目録の更新あり表示に添える
-  if (r.act < 0 && r.sd) { col = C_ACCENT; return String("SD だけ  v") + r.sd->version.c_str() + (r.cat ? "  目録 " + r.cat->version : String("")); }
-  if (r.sdUpd) { col = C_WARN; return "v" + r.ver + " -> SD v" + r.sd->version.c_str() + "  更新あり"; }
-  if (r.act < 0) { col = C_DIM; return "未導入  ->  " + (r.cat ? r.cat->version : String("-")); }
-  if (r.update) { col = C_WARN; return "v" + r.ver + "  更新あり " + r.cat->version + sdTag; }
+  if (failedHere(r)) { col = C_ERR; return tx::kStFailed; }
+  if (r.blocked) { col = C_ERR; return tx::kStBlocked; }
+  if (r.act < 0 && r.sd) { col = C_ACCENT; return tf(tx::kStSdOnlyFmt, r.sd->version.c_str()); }
+  if (r.sdUpd) { col = C_WARN; return tf(tx::kStSdUpdateFmt, r.sd->version.c_str()); }
+  if (r.act < 0) { col = C_DIM; return r.cat ? tf(tx::kStNotInstalledFmt, r.cat->version.c_str()) : String(tx::kStNotInstalled); }
+  if (r.update) { col = C_WARN; return tf(tx::kStUpdateFmt, r.cat->version.c_str()); }
   col = C_OK;
-  return "v" + r.ver + (r.sd ? "  面にある（SD にも）" : "  面にある");
+  return tf(r.sd ? tx::kStInstalledSdFmt : tx::kStInstalledFmt, r.ver.c_str());
+}
+// アプリ 1 つのアイコン（絵は SD の app.json → 目録 の順。無ければ色と頭文字）
+draw::Tile tileOf(const Row &r) {
+  draw::Tile t;
+  t.id = S(r.id);
+  t.name = S(r.name);
+  t.status = S(stateText(r, t.statusCol));
+  if (r.sd && !r.sd->icon.empty()) t.img = r.sd->icon.data();
+  else if (r.cat && !r.cat->icon.empty()) t.img = r.cat->icon.data();
+  std::string color = r.sd && !r.sd->color.empty() ? r.sd->color : (r.cat ? r.cat->color : std::string());
+  t.hasColor = icon::parseColor(color, t.color);
+  int ls = slotByOff(ledger::lastOff());
+  bool failed = failedHere(r);
+  if (failed || r.blocked) t.badges |= icon::kAlert;
+  if (r.act >= 0 && (r.update || r.sdUpd)) t.badges |= icon::kUpdate;
+  if (r.act < 0) t.badges |= icon::kNotInstalled;
+  if (r.sd) t.badges |= icon::kSd;
+  if (r.act >= 0 && !failed && ls >= 0 && slots[ls].id == r.id) t.badges |= icon::kLast;
+  return t;
 }
 
 Item mk(const String &l1, int id, uint16_t col = C_BTN, bool en = true, const String &l2 = "", uint16_t l2col = C_DIM) {
   Item i;
-  i.l1 = l1; i.l2 = l2; i.id = id; i.col = col; i.en = en; i.l2col = l2col;
+  i.l1 = S(l1); i.l2 = S(l2); i.id = id; i.col = col; i.en = en; i.l2col = l2col;
+  return i;
+}
+Item mkInfo(const String &l1, const String &l2, uint16_t l2col = C_DIM) {   // 読むだけの行
+  Item i = mk(l1, C_INFO, draw::kCard, true, l2, l2col);
+  i.info = true;
   return i;
 }
 
@@ -788,147 +776,145 @@ View buildView() {
   View v;
   switch (screen) {
     case Screen::Clock:
-      v.clock = true;
-      v.firstSlot = SMALL ? 1 : 2;
-      v.items.push_back(mk("アプリの一覧", B_TO_APPS, C_GO));
-      v.pin = mk("メニュー", M_OPEN);
-      if (!board::kHasPinnedRow) v.items.push_back(v.pin);
+      v.kind = draw::Kind::Clock;
+      v.firstSlot = 2;
+      v.items.push_back(mk(tx::kApps, B_TO_APPS, C_GO));
+      v.pin = mk(tx::kMenu, M_OPEN);
+      v.hintBack = "";   // 最初の画面。戻る先は無い
       break;
-    case Screen::Apps: {
+    case Screen::Home: {
       buildRows();
-      v.title = "アプリ";
-      for (size_t i = 0; i < rows.size(); i++) {
-        const Row &r = rows[i];
-        uint16_t col;
-        String st = stateText(r, col);
-        int ls = slotByOff(ledger::lastOff());
-        bool failedHere = failedBoot && ls >= 0 && slots[ls].id == r.id;
-        v.items.push_back(mk((failedHere ? "! " : "") + r.name, B_ROW0 + (int)i, C_CARD, true, st, col));
-        if (board::kHasSd) {
-          v.items.back().iconSlot = true;
-          if (r.sd && !r.sd->icon.empty()) v.items.back().icon = r.sd->icon.data();
-        }
-      }
-      v.items.push_back(mk("メニュー", M_OPEN));
-      v.pin = mk("戻る", B_BACK);
-      if (rows.empty()) v.info[0] = cfg.ready() ? "アプリがありません。メニューで目録を更新" : "ControlDeck の設定 › コンパニオン機器 › USB でつないで登録";
+      v.kind = draw::Kind::Home;
+      for (auto &r : rows) v.tiles.push_back(tileOf(r));
+      draw::Tile m;
+      m.id = "menu";
+      m.name = tx::kMenu;
+      m.status = tx::kStMenu;
+      m.menu = true;
+      v.tiles.push_back(m);
+      v.hintSelect = tx::kHintOpen;
+      v.hintBack = tx::kHintClock;
+      if (rows.empty()) v.info[0] = cfg.ready() ? tx::kHomeEmptyReady : tx::kHomeEmptySetup;
+      v.footer = S(tf(tx::kFreeFmt, fmtMB(freeTotal).c_str()));
       break;
     }
     case Screen::Detail: {
       buildRows();
       Row *r = findRow(detailId);
-      if (!r) { screen = Screen::Apps; return buildView(); }
-      v.title = r->name;
+      if (!r) { screen = Screen::Home; return buildView(); }
+      v.title = S(r->name);
+      v.hasTile = true;
+      v.tile = tileOf(*r);
       if (r->act >= 0) {
         const Slot &s = slots[r->act];
-        v.info[0] = String("入っている v") + r->ver + "  " + fmtMB(s.imgLen) + " / " + fmtMB(s.size);
+        v.info[0] = S(SMALL ? tf(tx::kDtInstalledShortFmt, r->ver.c_str(), fmtMB(s.imgLen).c_str())
+                            : tf(tx::kDtInstalledFmt, r->ver.c_str(), fmtMB(s.imgLen).c_str(), fmtMB(s.size).c_str()));
         v.infoCol[0] = C_FG;
       } else {
-        v.info[0] = "入っていません";
+        v.info[0] = tx::kDtNotInstalled;
       }
-      String l2 = r->cat ? String("目録 v") + r->cat->version + "  " + fmtMB(r->cat->size) : String("目録にありません");
-      if (r->other >= 0) l2 += String("  別の版 v") + slots[r->other].ver;
-      v.info[1] = l2;
-      v.infoCol[1] = r->update ? C_WARN : C_DIM;
+      String l2 = !r->cat ? String(tx::kDtNoCatalog)
+                          : (SMALL ? tf(tx::kDtCatalogShortFmt, r->cat->version.c_str()) : tf(tx::kDtCatalogFmt, r->cat->version.c_str(), fmtMB(r->cat->size).c_str()));
+      if (r->other >= 0 && !SMALL) l2 += tf(tx::kDtOtherFmt, slots[r->other].ver.c_str());
+      v.info[1] = S(l2);
+      v.infoCol[1] = r->cat && r->update ? C_WARN : C_DIM;
       bool canInstall = r->cat && r->update && !r->blocked && cfg.ready();
       if (r->sd) {
-        String l2 = String("v") + r->sd->version.c_str() + "  " + fmtMB(r->sd->size) + (r->sdUpd ? "  新しい版（入れ替え）" : "  本体と違えば写す");
-        v.items.push_back(mk("SD から入れて起動", B_SDBOOT, C_GO, true, l2, r->sdUpd ? C_WARN : C_ACCENT));
+        String sl2 = r->sdUpd ? tf(tx::kSdBootNewFmt, r->sd->version.c_str(), fmtMB(r->sd->size).c_str()) : tf(tx::kSdBootCopyFmt, r->sd->version.c_str());
+        v.items.push_back(mk(tx::kSdBoot, B_SDBOOT, C_GO, true, sl2, C_FG));
       }
       String bootL2;
       uint16_t bootCol = C_DIM;
       if (board::kWarnNoShim && r->act >= 0) {
         bool sh = hasShim(r->act);
-        bootL2 = sh ? "ランチャーへ戻れる" : "戻れない（USB で戻す）";
-        bootCol = sh ? C_OK : C_WARN;
+        bootL2 = sh ? tx::kBootReturns : tx::kBootNoReturn;
+        bootCol = sh ? (r->sd ? C_DIM : C_FG) : C_WARN;
       }
       if (r->sd && r->sd->description.length() && bootL2.isEmpty()) { bootL2 = r->sd->description.c_str(); }
-      if (r->sdUpd) { bootL2 = "SD の新しい版を入れて起動"; bootCol = C_WARN; }
-      v.items.push_back(mk("起動", B_BOOT, r->sd ? C_BTN : C_GO, r->act >= 0, bootL2, bootCol));
-      String why = !r->cat ? "目録にありません" : (r->blocked ? "ランチャーの更新が先" : (!cfg.ready() ? "先に組み付け" : (!r->update ? "最新です" : "")));
-      v.items.push_back(mk(r->act >= 0 ? "更新する" : "入れる", B_INSTALL, C_BTN, canInstall, canInstall ? "" : why));
-      if (r->other >= 0) v.items.push_back(mk(String("前の版で起動 v") + slots[r->other].ver, B_PREV, failedBoot ? 0x8200 : C_BTN));
-      v.items.push_back(mk("削除", B_DEL, C_BTN, r->act >= 0 || r->other >= 0));
-      v.pin = mk("戻る", B_BACK);
+      if (r->sdUpd) { bootL2 = tx::kBootSdUpdate; bootCol = C_WARN; }
+      v.items.push_back(mk(tx::kBoot, B_BOOT, r->sd ? C_BTN : C_GO, r->act >= 0, bootL2, bootCol));
+      String why = !r->cat ? tx::kWhyNoCatalog : (r->blocked ? tx::kWhyBlocked : (!cfg.ready() ? tx::kWhyNotReady : (!r->update ? tx::kWhyLatest : "")));
+      v.items.push_back(mk(r->act >= 0 ? tx::kUpdate : tx::kInstall, B_INSTALL, C_BTN, canInstall, canInstall ? String("") : why));
+      if (r->other >= 0) v.items.push_back(mk(tf(tx::kBootOtherFmt, slots[r->other].ver.c_str()), B_PREV, failedBoot ? C_DANGER : C_BTN));
+      v.items.push_back(mk(tx::kDelete, B_DEL, C_BTN, r->act >= 0 || r->other >= 0));
+      v.pin = mk(tx::kBack, B_BACK);
       break;
     }
     case Screen::Confirm: {
       Row *r = findRow(detailId);
-      v.title = "削除しますか？";
+      v.title = tx::kDelTitle;
       v.titleCol = C_ERR;
       v.firstSlot = 1;
-      v.body = {r ? r->name : detailId, "区画を空きに戻します。", "もう一度入れ直せます。"};
-      v.items.push_back(mk("削除する", C_DELDO, C_ERR));
-      v.pin = mk("やめる", B_BACK);
-      v.initFocus = -1;   // 危ない操作は「やめる」から始める
-      if (!board::kHasPinnedRow) { v.items.insert(v.items.begin(), v.pin); v.initFocus = 0; }   // 戻る行が無いので「やめる」を先頭の行にする
+      v.body = {r ? S(r->name) : S(detailId), tx::kDelBody1, tx::kDelBody2};
+      v.items.push_back(mk(tx::kDelDo, C_DELDO, C_DANGER));
+      v.pin = mk(tx::kCancel, B_BACK);
+      v.initFocus = -1;   // 危ない操作は「キャンセル」から始める
+      if (!board::kHasPinnedRow) { v.items.insert(v.items.begin(), v.pin); v.initFocus = 0; }   // 戻る行が無いので「キャンセル」を先頭の行にする
       break;
     }
     case Screen::ConfirmBoot: {
-      v.title = "戻れないアプリです";
+      v.title = tx::kNoReturnTitle;
       v.titleCol = C_WARN;
       v.firstSlot = 1;
       String nm = bootTarget >= 0 && bootTarget < (int)slots.size() ? nameOfId(slots[bootTarget].id) : String("");
-      v.body = {nm, "ランチャーへ自動では戻れません。", "戻すには USB が必要です。"};
-      v.items.push_back(mk("やめる", B_BACK));
-      v.items.push_back(mk("それでも起動", C_BOOTGO, 0x8200));
+      v.body = {S(nm), tx::kNoReturnBody1, tx::kNoReturnBody2};
+      v.items.push_back(mk(tx::kCancel, B_BACK));
+      v.items.push_back(mk(tx::kNoReturnGo, C_BOOTGO, C_DANGER));
       v.initFocus = 0;
       break;
     }
     case Screen::Menu:
-      v.title = "メニュー";
-      v.items.push_back(mk("設定（Wi-Fi・ControlDeck）", M_SETUP));
-      v.items.push_back(mk("目録を更新", M_REFRESH, C_BTN, cfg.ready()));
-      v.items.push_back(mk("時刻を合わせる", M_TIME, C_BTN, cfg.wifiSet()));
-      v.items.push_back(mk(cfg.autoStart ? "自動起動: 入" : "自動起動: 切", M_AUTO));
-      if (board::kHasSd) {
-        v.items.push_back(mk("SD を読み直す", M_SDSCAN));
-      }
-      v.items.push_back(mk("診断・空き容量", M_DIAG));
-      v.pin = mk("戻る", B_BACK);
+      v.title = tx::kMenu;
+      v.items.push_back(mk(tx::kMenuSetup, M_SETUP));
+      v.items.push_back(mk(tx::kMenuRefresh, M_REFRESH, C_BTN, cfg.ready()));
+      v.items.push_back(mk(tx::kMenuTime, M_TIME, C_BTN, cfg.wifiSet()));
+      v.items.push_back(mk(cfg.autoStart ? tx::kMenuAutoOn : tx::kMenuAutoOff, M_AUTO));
+      if (board::kHasSd) v.items.push_back(mk(tx::kMenuSdScan, M_SDSCAN));
+      v.items.push_back(mk(tx::kMenuDiag, M_DIAG));
+      v.pin = mk(tx::kBack, B_BACK);
       break;
     case Screen::Diag: {
-      v.title = "診断";
+      v.title = tx::kDiagTitle;
       uint32_t t = ledger::getU("try"), ok = ledger::getU("ok");
-      v.items.push_back(mk("診断を送る", M_SENDDIAG, C_BTN, cfg.ready(), cfg.ready() ? "ControlDeck へ" : "先に USB で登録"));
-      v.items.push_back(mk(String("ランチャー ") + LAUNCHER_VERSION, C_INFO, C_CARD, true, String(resetName(esp_reset_reason())) + "  heap " + ESP.getFreeHeap() + " psram " + ESP.getFreePsram()));
-      v.items.push_back(mk(String("電池 ") + batteryPct() + "%" + (charging() ? " 充電中" : ""), C_INFO, C_CARD, true, String(M5.Power.getBatteryVoltage()) + "mV"));
-      v.items.push_back(mk("起動の確認", C_INFO, C_CARD, true, String("試行 ") + t + " / 確認 " + ok + (t != ok ? "  !" : ""), t != ok ? C_WARN : C_DIM));
-      v.items.push_back(mk("接続", C_INFO, C_CARD, true, String("Wi-Fi ") + (cfg.wifiSet() ? cfg.ssid : String("未設定")) + "  " + (cfg.key.length() ? "組み付け済み" : "未組み付け")));
-      if (board::kHasSd) v.items.push_back(mk("マイクロ SD", C_INFO, C_CARD, true, sdApps.empty() ? String("なし（または /apps が空）") : String(sdApps.size()) + " 件のアプリ"));
-      v.items.push_back(mk("アプリの空き", C_INFO, C_CARD, true, String("合計 ") + fmtMB(freeTotal) + "  連続 最大 " + fmtMB(freeLargest)));
+      v.items.push_back(mk(tx::kDiagSend, M_SENDDIAG, C_BTN, cfg.ready(), cfg.ready() ? tx::kDiagSendTo : tx::kWhyNotReady));
+      v.items.push_back(mkInfo(tf(tx::kDiagLauncherFmt, LAUNCHER_VERSION), String(resetName(esp_reset_reason())) + "  heap " + ESP.getFreeHeap() + " psram " + ESP.getFreePsram()));
+      v.items.push_back(mkInfo(tf(tx::kDiagBatteryFmt, batteryPct(), charging() ? (String(" ") + tx::kCharging).c_str() : ""), String(M5.Power.getBatteryVoltage()) + "mV"));
+      v.items.push_back(mkInfo(tx::kDiagBoots, tf(tx::kDiagBootsFmt, (unsigned)t, (unsigned)ok, t != ok ? "  !" : ""), t != ok ? C_WARN : C_DIM));
+      v.items.push_back(mkInfo(tx::kDiagLink, tf(tx::kDiagLinkFmt, cfg.wifiSet() ? cfg.ssid.c_str() : tx::kUnset, cfg.key.length() ? tx::kPaired : tx::kUnpaired)));
+      if (board::kHasSd) v.items.push_back(mkInfo(tx::kDiagSd, sdApps.empty() ? String(tx::kDiagSdNone) : tf(tx::kDiagSdFmt, (int)sdApps.size())));
+      v.items.push_back(mkInfo(tx::kDiagFree, tf(tx::kDiagFreeFmt, fmtMB(freeTotal).c_str(), fmtMB(freeLargest).c_str())));
       for (size_t i = 0; i < slots.size(); i++)
-        v.items.push_back(mk(String("ota_") + i + " " + (slots[i].valid ? slots[i].id + " " + slots[i].ver : String("（画像なし）")), C_INFO, C_CARD, true,
-                             hex6(slots[i].off) + "  " + fmtMB(slots[i].imgLen) + " / " + fmtMB(slots[i].size)));
-      v.pin = mk("戻る", B_BACK);
+        v.items.push_back(mkInfo(String("ota_") + i + " " + (slots[i].valid ? slots[i].id + " " + slots[i].ver : String(tx::kDiagSlotEmpty)),
+                                 hex6(slots[i].off) + "  " + fmtMB(slots[i].imgLen) + " / " + fmtMB(slots[i].size)));
+      v.pin = mk(tx::kBack, B_BACK);
       break;
     }
     case Screen::Setup:
       // 設定は機器では入れない。ControlDeck が USB シリアルの prov で書く（2026-12-06 利用者: キャプティブの設定ページ・Wi-Fi 転送・USB ストレージを廃止）
-      v.title = "設定";
-      v.items.push_back(mk("ControlDeck で登録する", C_INFO, C_CARD, true, "設定 › コンパニオン機器 › USB でつないで登録", C_ACCENT));
-      v.items.push_back(mk("Wi-Fi", C_INFO, C_CARD, true, cfg.wifiSet() ? cfg.ssid : String("未設定"), cfg.wifiSet() ? C_FG : C_WARN));
-      v.items.push_back(mk("ControlDeck の住所", C_INFO, C_CARD, true, cfg.url.length() ? cfg.url : String("未設定"), cfg.url.length() ? C_FG : C_WARN));
-      v.items.push_back(mk("組み付け", C_INFO, C_CARD, true, cfg.key.length() ? String("済み（") + cfg.name + "）" : String("未"), cfg.key.length() ? C_FG : C_WARN));
-      v.pin = mk("戻る", B_BACK);
-      v.initFocus = -1;
+      v.title = tx::kSetupTitle;
+      v.items.push_back(mkInfo(tx::kSetupHow, tx::kSetupHowSub, C_ACCENT));
+      v.items.push_back(mkInfo(tx::kSetupWifi, cfg.wifiSet() ? cfg.ssid : String(tx::kUnset), cfg.wifiSet() ? C_DIM : C_WARN));
+      v.items.push_back(mkInfo(tx::kSetupUrl, cfg.url.length() ? cfg.url : String(tx::kUnset), cfg.url.length() ? C_DIM : C_WARN));
+      v.items.push_back(mkInfo(tx::kSetupPair, cfg.key.length() ? tf(tx::kSetupPairedFmt, cfg.name.c_str()) : String(tx::kUnpaired), cfg.key.length() ? C_DIM : C_WARN));
+      v.pin = mk(tx::kBack, B_BACK);
+      v.initFocus = board::kHasPinnedRow ? -1 : 0;
       break;
     case Screen::Result:
-      v.title = resultTitle;
+      v.title = S(resultTitle);
       v.titleCol = resultOk ? C_OK : C_ERR;
-      v.firstSlot = SMALL ? 2 : 1;
+      v.firstSlot = 2;   // 本文を広く取る（行は 1 つ）
       v.body = resultBody;
       if (resultOk && pendingBoot >= 0) {
-        v.items.push_back(mk("今すぐ起動", R_BOOT, C_GO));
-        v.pin = mk("あとで", B_BACK);
+        v.items.push_back(mk(tx::kBootNow, R_BOOT, C_GO));
+        v.pin = mk(tx::kLater, B_BACK);
       } else {
-        v.pin = mk("戻る", B_BACK);
+        v.pin = mk(tx::kBack, B_BACK);
         v.initFocus = -1;
       }
       break;
   }
-  if (!board::kHasPinnedRow) {   // 固定の「戻る」の行は無い（帯の戻る）。一覧が空なら戻る行を 1 つだけ置く
-    if (v.items.empty() && !v.clock) v.items.push_back(v.pin);
+  if (!board::kHasPinnedRow && v.kind != draw::Kind::Home) {   // 固定の「戻る」の行は無い（帯の戻る）。一覧が空なら戻る行を 1 つだけ置く
+    if (v.items.empty() && v.kind != draw::Kind::Clock) v.items.push_back(v.pin);
     v.pinned = false;
   }
   return v;
@@ -940,7 +926,7 @@ std::vector<bool> enabledVec() {
   return e;
 }
 
-void draw() {
+void redraw() {
   view = buildView();
   nav.setup((int)view.items.size(), view.pinned, B.slots - view.firstSlot);
   if (navReset) {
@@ -950,25 +936,43 @@ void draw() {
     nav.clamp();
     if (nav.focus < (int)view.items.size() && !view.items[nav.focus].en) nav.move(+1, enabledVec());
   }
+  if (view.kind == draw::Kind::Home) {   // ホームの選択は覚えておく（詳細から戻ったとき同じアプリにいる）
+    int n = (int)view.tiles.size();
+    if (!homeInit) {   // 最初は前回起動したアプリ
+      homeInit = true;
+      int ls = slotByOff(ledger::lastOff());
+      for (int i = 0; i < (int)rows.size(); i++)
+        if (ls >= 0 && rows[i].id == slots[ls].id) home.focus = i;
+    }
+    home.focus = min(max(home.focus, 0), n - 1);
+    home.page = B.round ? 0 : min(max(home.page, 0), ui::gridPages(n) - 1);
+    home.pressed = -1;
+  }
+#if defined(BOARD_CORES3)
+  reader.barOn = view.kind != draw::Kind::Home;   // ホームは格子だけ（帯なし）
+  reader.oneShot = view.kind == draw::Kind::Home; // 1 回のなぞりで 1 ページ
+#endif
   render();
 }
 void go(Screen s) {
+  if (s == Screen::Clock && !board::kHasClockFace) s = Screen::Home;   // 時計の面が無い機種は、ホームが最初の画面
   screen = s;
   navReset = true;
-  draw();
+  home.shift = 0;
+  animating = false;
+  redraw();
 }
 
 void setResult(bool ok, const String &title, const String &text) {
   resultOk = ok;
   resultTitle = title;
   resultLine = text;
-  resultBody.clear();
-  cv.setFont(&fonts::lgfxJapanGothicP_20);
   if (SMALL) {
-    cv.setFont(&fonts::lgfxJapanGothicP_16);
-    resultBody = wrap(text, 36, 22, 16, 5);
+    cv.setFont(draw::f16());
+    resultBody = draw::wrap(cv, B, S(text), 36, 22, 16, 5);
   } else {
-    resultBody = wrap(text, 72, 24, 20, 4);
+    cv.setFont(draw::f20());
+    resultBody = draw::wrap(cv, B, S(text), 76, 26, 20, 6);
   }
 }
 
@@ -1023,11 +1027,11 @@ bool sendDiag() {   // Wi-Fi が入っているときに呼ぶ
 
 // ------------------------------------------------------------ 操作
 bool connectWifi() {
-  if (!cfg.wifiSet()) { setNotice("Wi-Fi が未設定です", true); return false; }
-  showProgress("つないでいます", cfg.ssid);
+  if (!cfg.wifiSet()) { setNotice(tx::kNtWifiUnset, true); return false; }
+  showProgress(tx::kPgWifi, cfg.ssid);
   if (!ctl::wifiConnect(cfg, 20000)) {
     ctl::wifiOff();
-    setNotice("Wi-Fi につながりません", true);
+    setNotice(tx::kNtWifiFail, true);
     logErr("wifi connect failed");
     return false;
   }
@@ -1035,13 +1039,13 @@ bool connectWifi() {
 }
 
 bool refreshCatalog() {
-  if (!cfg.ready()) { setNotice("先に ControlDeck から USB で登録してください", true); return false; }
+  if (!cfg.ready()) { setNotice(tx::kNtNeedSetup, true); return false; }
   if (!connectWifi()) return false;
-  showProgress("目録を取っています", cfg.url);
+  showProgress(tx::kPgCatalog, cfg.url);
   String err;
   int n = ctl::fetchApps(cfg, catalog, err);
   if (n < 0) {
-    setNotice("目録を取れません: " + err, true);
+    setNotice(tf(tx::kNtCatalogFailFmt, err.c_str()), true);
     logErr("catalog: " + err);
     sendDiag();
     ctl::wifiOff();
@@ -1053,23 +1057,23 @@ bool refreshCatalog() {
   if (!clockKnown() || (clockKnown() && time(nullptr) - (time_t)sn > 86400)) syncTime(how);   // 時刻は 1 日 1 回まで
   sendDiag();   // 状態の更新のついで（同じ接続）
   ctl::wifiOff();
-  setNotice(String(n) + " 件のアプリがあります");
+  setNotice(tf(tx::kNtCatalogFmt, n));
   return true;
 }
 
 // 入らないときの説明: あと何 MB・何を消せば入るか
 String noSpaceText(const ptable::Plan &p, const String &name) {
-  String s = name + " は " + fmtMB(p.need) + " 要ります。";
-  if (!p.msg.empty()) return String(p.msg.c_str()) + "。何かを削除してください。";
-  if (p.fragmented) s += String("空きは合計 ") + fmtMB(p.freeTotal) + " ありますが細切れで、連続は " + fmtMB(p.freeLargest) + " です。";
-  else s += String("連続した空きは ") + fmtMB(p.freeLargest) + "、あと " + fmtMB(p.shortBytes + 52429) + " 足りません。";
+  if (!p.msg.empty()) return tf(tx::kNsMsgFmt, p.msg.c_str());
+  String s = tf(tx::kNsNeedFmt, name.c_str(), fmtMB(p.need).c_str());
+  if (p.fragmented) s += tf(tx::kNsFragFmt, fmtMB(p.freeTotal).c_str(), fmtMB(p.freeLargest).c_str());
+  else s += tf(tx::kNsShortFmt, fmtMB(p.freeLargest).c_str(), fmtMB(p.shortBytes + 52429).c_str());
   if (p.hints.empty()) {
-    s += "どれを削除しても入りません。";
+    s += tx::kNsNoHint;
   } else {
-    s += "削除すると入る: ";
+    s += tx::kNsHint;
     for (size_t i = 0; i < p.hints.size(); i++) {
       int k = slotByOff(p.hints[i]);
-      String nm = k >= 0 ? (slots[k].known ? nameOfId(slots[k].id) : String("不明のアプリ")) : String("?");
+      String nm = k >= 0 ? (slots[k].known ? nameOfId(slots[k].id) : String(tx::kNsUnknownApp)) : String("?");
       s += (i ? "、" : "") + nm;
     }
     s += "。";
@@ -1092,7 +1096,7 @@ void runInstall(const InstallReq &q) {
   String why = batteryRefusal();
   if (why.length()) { setNotice(why, true); return; }
   ptable::Layout cur;
-  if (!readLayout(cur)) { setNotice("区画表を読めません", true); return; }
+  if (!readLayout(cur)) { setNotice(tx::kNtTableRead, true); return; }
   int act = actSlot(id);
   ptable::Plan plan = ptable::planInstall(cur, act >= 0 ? (int64_t)slots[act].off : -1, q.size);
   // 面が足りない: SD に元がある別のアプリを、最後に使った順の古い方から空ける（SD から戻せる。元が無いアプリは動かさない）
@@ -1118,7 +1122,7 @@ void runInstall(const InstallReq &q) {
     }
   }
   if (plan.kind == ptable::Kind::Failed) {
-    setResult(false, "入りません", noSpaceText(plan, q.name));
+    setResult(false, tx::kResNoSpace, noSpaceText(plan, q.name));
     pendingBoot = -1;
     lastInstallMsg = "no space for " + id;
     go(Screen::Result);
@@ -1128,7 +1132,7 @@ void runInstall(const InstallReq &q) {
   ledger::put(ledger::partKey(plan.off).c_str(), "");   // 書き始めたら、前の名乗りは無効
   ledger::remove(ledger::shaKey(plan.off).c_str());
   ledger::remove(confirmKey(plan.off).c_str());          // 中身が変わるので「戻れない」の確認も取り消す
-  showProgress("入れています", "電源を切らないでください", 0);
+  showProgress(tx::kPgInstall, tx::kPgKeepPower, 0);
   String err;
   if (q.fromSd()) {   // SD は画面と同じバス。ここはもう SD を使わない（PSRAM から書く）ので進み具合を出せる
     installer::Writer w;
@@ -1149,7 +1153,7 @@ void runInstall(const InstallReq &q) {
     lastInstallMsg = "install failed " + id + ": " + err;
     logErr(lastInstallMsg);
     pendingBoot = -1;
-    setResult(false, "入りませんでした", err);
+    setResult(false, tx::kResInstallFailed, err);
     if (!q.fromSd()) { sendDiag(); ctl::wifiOff(); }
     scanSlots();
     go(Screen::Result);
@@ -1162,7 +1166,7 @@ void runInstall(const InstallReq &q) {
     ledger::touch(plan.off);
     setAct(id, plan.off);   // 起動先はこの区画
     pendingBoot = (int)plan.off;
-    setResult(true, "入れました", q.name + " v" + q.version + "（" + hex6(plan.off) + "）");
+    setResult(true, tx::kResInstalled, tf(tx::kResInstalledFmt, q.name.c_str(), q.version.c_str(), hex6(plan.off).c_str()));
     if (!q.fromSd()) { sendDiag(); ctl::wifiOff(); }
     scanSlots();
     if (q.bootAfter) {
@@ -1186,13 +1190,13 @@ void runInstall(const InstallReq &q) {
     ledger::remove(confirmKey(v).c_str());
   }
   ledger::put("pend", id + "|" + q.version + "|" + String((uint32_t)plan.off) + "|" + String(plan.removesOld ? (uint32_t)plan.oldOff : 0u) + "|");
-  ledger::put("res", String("1|入れました|") + q.name + " v" + q.version + "（" + hex6(plan.off) + "）" + (evicted.length() ? String(" 空けた: ") + evicted + "（SD から戻せます）" : String("")) + "|" + String((uint32_t)plan.off));
+  ledger::put("res", String("1|") + tx::kResInstalled + "|" + tf(tx::kResInstalledFmt, q.name.c_str(), q.version.c_str(), hex6(plan.off).c_str()) + (evicted.length() ? tf(tx::kResEvictedFmt, evicted.c_str()) : String("")) + "|" + String((uint32_t)plan.off));
   if (q.bootAfter) ledger::put("bga", id);   // 再起動したら、そのまま起動する
   if (!applyTable(cur, plan.next, true)) {
     ledger::remove("pend");
     ledger::remove("res");
     ledger::remove("bga");
-    setResult(false, "入りませんでした", "書いた後の区画表の更新に失敗しました。もう一度試してください");
+    setResult(false, tx::kResInstallFailed, tx::kResTableFailed);
     pendingBoot = -1;
     go(Screen::Result);
   }
@@ -1200,12 +1204,12 @@ void runInstall(const InstallReq &q) {
 
 void installApp(const String &id) {
   const ctl::App *a = findCat(id);
-  if (!a) { setNotice("目録にありません", true); return; }
+  if (!a) { setNotice(tx::kNtNoCatalog, true); return; }
   InstallReq q;
   q.app = *a;   // 取り直しで目録が入れ替わっても使えるよう写す
   q.id = id; q.name = a->name; q.version = a->version; q.sha = a->sha256; q.size = a->size;
   if (a->minLauncher.length() && ctl::cmpVer(a->minLauncher, LAUNCHER_VERSION) > 0) {
-    setNotice("ランチャーの更新（USB）が先に必要です", true);
+    setNotice(tx::kNtBlocked, true);
     return;
   }
   runInstall(q);
@@ -1218,17 +1222,17 @@ void sdBoot(const String &, bool = true) {}
 // bootAfter=false: 入れるだけ（USB シリアルの install）。成功は lastInstallMsg が "installed" で始まる
 void sdBoot(const String &id, bool bootAfter = true) {
   Row *r = findRow(id);
-  if (!r || !r->sd) { setNotice("SD にありません", true); return; }
+  if (!r || !r->sd) { setNotice(tx::kNtSdMissing, true); return; }
   sdcat::App a = *r->sd;
   String name = a.name.c_str();
-  showProgress("SD を読んでいます", name);   // この後 SD を読み終わるまで画面は更新しない（同じバス）
+  showProgress(tx::kPgSdRead, name);   // この後 SD を読み終わるまで画面は更新しない（同じバス）
   uint8_t *buf = nullptr;
   String sha;
   String err = sdstore::load(a, buf, sha);
   if (!err.isEmpty()) {
     lastInstallMsg = "sd load failed " + id + ": " + err;
     logErr(lastInstallMsg);
-    setResult(false, "SD から入りませんでした", err);
+    setResult(false, tx::kResSdFailed, err);
     pendingBoot = -1;
     go(Screen::Result);
     return;
@@ -1236,7 +1240,7 @@ void sdBoot(const String &id, bool bootAfter = true) {
   int act = actSlot(id);
   std::string instSha;
   if (act >= 0 && slots[act].size >= a.size) {
-    showProgress("照合しています", name);
+    showProgress(tx::kPgVerify, name);
     instSha = installer::flashSha(slots[act].off, a.size).c_str();
   }
   if (sdcat::decide(act >= 0, instSha, sha.c_str()) == sdcat::Step::BootInstalled) {
@@ -1259,7 +1263,7 @@ void removeApp(const String &id) {
   String why = batteryRefusal();
   if (why.length()) { setNotice(why, true); go(Screen::Detail); return; }
   ptable::Layout cur;
-  if (!readLayout(cur)) { setNotice("区画表を読めません", true); go(Screen::Detail); return; }
+  if (!readLayout(cur)) { setNotice(tx::kNtTableRead, true); go(Screen::Detail); return; }
   ptable::Layout next = cur;
   std::vector<uint32_t> offs;
   for (auto &s : slots)
@@ -1272,14 +1276,14 @@ void removeApp(const String &id) {
   ledger::remove(ledger::offKey(id).c_str());
   ledger::remove(ledger::actKey(id).c_str());
   String nm = nameOfId(id);
-  ledger::put("res", String("1|削除しました|") + nm + " を削除して、区画を空きに戻しました。|-1");
+  ledger::put("res", String("1|") + tx::kResDeleted + "|" + tf(tx::kResDeletedFmt, nm.c_str()) + "|-1");
   lastInstallMsg = "removed " + id;
   if (!applyTable(cur, next, true)) {
     ledger::remove("res");
     for (auto &s : slots) if (s.valid && s.id == id) installer::invalidate(s.off);
     scanSlots();
-    setNotice("区画表を更新できません。画像だけ無効にしました", true);
-    go(Screen::Apps);
+    setNotice(tx::kNtTableWriteFail, true);
+    go(Screen::Home);
   }
 }
 
@@ -1295,7 +1299,7 @@ void maybeMigrate() {
   for (auto &s : slots) len[s.off] = s.valid ? (s.imgLen ? s.imgLen : s.size) : 0;
   ptable::Layout next = ptable::planMigrate(cur, len);
   if (ptable::sameApps(cur, next) && !cur.droppedStorage) { ledger::putU("ptv", 2); return; }
-  if (batteryRefusal().length()) { Serial.println("[pt] migrate postponed: battery"); setNotice("区画の整理は充電中か電池 50% 以上のときに行います"); return; }
+  if (batteryRefusal().length()) { Serial.println("[pt] migrate postponed: battery"); setNotice(tx::kNtMigrateLater); return; }
   Serial.println("[pt] migrating partition table (v1 -> v2)");
   ledger::putU("ptv", 2);   // 失敗しても再試行しない（表が変わらなければ以後は元のまま動く）。書けたら再起動
   if (!applyTable(cur, next, false)) {
@@ -1319,13 +1323,13 @@ void doBack() {
   setNotice("");
   switch (screen) {
     case Screen::Clock: break;
-    case Screen::Apps: go(Screen::Clock); break;
-    case Screen::Detail: go(Screen::Apps); break;
-    case Screen::Menu: go(Screen::Apps); break;
+    case Screen::Home: if (board::kHasClockFace) go(Screen::Clock); break;
+    case Screen::Detail: go(Screen::Home); break;
+    case Screen::Menu: go(Screen::Home); break;
     case Screen::Diag: go(Screen::Menu); break;
     case Screen::Confirm: go(Screen::Detail); break;
     case Screen::ConfirmBoot: bootTarget = -1; go(Screen::Detail); break;
-    case Screen::Result: pendingBoot = -1; go(Screen::Apps); break;
+    case Screen::Result: pendingBoot = -1; go(Screen::Home); break;
     case Screen::Setup: go(Screen::Menu); break;
   }
 }
@@ -1339,7 +1343,7 @@ void dispatch(int id) {
   Row *r = (screen == Screen::Detail) ? findRow(detailId) : nullptr;
   switch (id) {
     case B_BACK: doBack(); break;
-    case B_TO_APPS: if (sdPresent) rescanSd(); go(Screen::Apps); break;   // カードが入っていたときだけ読み直す（無いときは画面のちらつきを避ける。入れたら メニュー > SD を読み直す）
+    case B_TO_APPS: if (sdPresent) rescanSd(); go(Screen::Home); break;   // カードが入っていたときだけ読み直す（無いときは画面のちらつきを避ける。入れたら メニュー > SD カードを再読み込み）
     case M_OPEN: setNotice(""); go(Screen::Menu); break;
     case B_BOOT:
       if (r && r->act >= 0) {
@@ -1355,34 +1359,34 @@ void dispatch(int id) {
         bootSlot(bootTarget);
       }
       break;
-    case B_INSTALL: if (r) { String i2 = r->id; installApp(i2); if (screen == Screen::Detail) draw(); } break;
-    case B_DEL: go(Screen::Confirm); break;   // 削除は確認の画面を挟む（既定のフォーカスは「やめる」）
+    case B_INSTALL: if (r) { String i2 = r->id; installApp(i2); if (screen == Screen::Detail) redraw(); } break;
+    case B_DEL: go(Screen::Confirm); break;   // 削除は確認の画面を挟む（既定のフォーカスは「キャンセル」）
     case C_DELDO: removeApp(detailId); break;
     case M_SETUP: go(Screen::Setup); break;
-    case M_REFRESH: refreshCatalog(); go(Screen::Apps); break;
+    case M_REFRESH: refreshCatalog(); go(Screen::Home); break;
     case M_TIME: {
       String how;
       bool ok = connectWifi() && syncTime(how);
-      if (ok) setNotice("時刻を合わせました（" + how + "）");
-      else if (noticeErr.isEmpty()) setNotice("時刻を合わせられません", true);
+      if (ok) setNotice(tf(tx::kNtTimeOkFmt, how.c_str()));
+      else if (noticeErr.isEmpty()) setNotice(tx::kNtTimeFail, true);
       ctl::wifiOff();
-      draw();
+      redraw();
       break;
     }
-    case M_AUTO: cfg.autoStart = !cfg.autoStart; store::setAuto(cfg.autoStart); draw(); break;
+    case M_AUTO: cfg.autoStart = !cfg.autoStart; store::setAuto(cfg.autoStart); redraw(); break;
     case M_SDSCAN:
-      showProgress("SD を読んでいます", "");
+      showProgress(tx::kPgSdRead, "");
       rescanSd();
-      setNotice(!sdPresent ? "SD が見つかりません" : (String(sdApps.size()) + " 件のアプリが SD にあります"), !sdPresent);
-      draw();
+      setNotice(!sdPresent ? String(tx::kNtSdNotFound) : tf(tx::kNtSdCountFmt, (int)sdApps.size()), !sdPresent);
+      redraw();
       break;
     case M_DIAG: setNotice(""); refreshFree(); go(Screen::Diag); break;
     case M_SENDDIAG: {
       bool ok = connectWifi() && sendDiag();
-      if (ok) setNotice("ControlDeck へ送りました");
-      else if (noticeErr.isEmpty()) setNotice("送れませんでした", true);
+      if (ok) setNotice(tx::kNtDiagSent);
+      else if (noticeErr.isEmpty()) setNotice(tx::kNtDiagFail, true);
       ctl::wifiOff();
-      draw();
+      redraw();
       break;
     }
     case R_BOOT: if (pendingBoot >= 0) { int k = slotByOff(pendingBoot); if (k >= 0) launchSlot(k); } break;
@@ -1392,27 +1396,99 @@ void dispatch(int id) {
 
 void activateItem(int idx) {
   const Item *it = idx < (int)view.items.size() ? &view.items[idx] : (view.pinned && idx == (int)view.items.size() ? &view.pin : nullptr);
-  if (!it || !it->en) return;
+  if (!it || !it->en || it->info) return;
+  hapticTick();
   dispatch(it->id);
+}
+
+// ---- ホーム（アイコン）
+constexpr uint32_t kSlideMs = 170;   // カルーセルが 1 つ滑る時間
+void homeOpen(int i) {   // アイコンを開く: アプリは詳細へ、歯車はメニューへ
+  if (i < 0 || i >= (int)view.tiles.size()) return;
+  hapticTick();
+  if (view.tiles[i].menu) dispatch(M_OPEN);
+  else dispatch(B_ROW0 + i);
+}
+void homeMove(int dir) {   // カルーセルの選択を動かす（滑る動きを始める。動きの途中なら続きから）
+  int n = (int)view.tiles.size();
+  if (n <= 1 || dir == 0) return;
+  float sh = 0;
+  home.focus = ui::carouselMove(n, home.focus, dir, sh);
+  animFrom = sh == 0 ? 0 : sh + home.shift;
+  if (animFrom > 2) animFrom = 2;
+  if (animFrom < -2) animFrom = -2;
+  home.shift = animFrom;
+  animT0 = millis();
+  animating = animFrom != 0;
+  renderHome(draw::kIcons | draw::kLabel);   // 名前と状態は先に切り替える。この後のコマはアイコンの帯だけ
+}
+void homePage(int dir) {
+  int pages = ui::gridPages((int)view.tiles.size());
+  int p = min(max(home.page + dir, 0), pages - 1);
+  if (p == home.page) return;
+  home.page = p;
+  render();
+}
+void homeInput(const ui::Input &in) {
+  using ui::Action;
+  if (B.round) {   // StopWatch: カルーセル
+    switch (in.a) {
+      case Action::Next: homeMove(+1); break;
+      case Action::Prev: homeMove(-1); break;
+      case Action::Select: homeOpen(home.focus); break;
+      case Action::Back: doBack(); break;
+      case Action::Scroll: homeMove(in.cols ? in.cols : in.rows); break;
+      case Action::Tap: {
+        if (in.y < draw::kHomeTopTapY) { doBack(); break; }   // 上の時刻をタップ → 時計へ
+        int k = ui::carouselHit(B, homeIcons, in.x, in.y);
+        if (k >= 0 && homeIcons[k].rel == 0) homeOpen(home.focus);
+        else if (k >= 0) homeMove(homeIcons[k].item - home.focus);
+        else if (in.y >= 262 && in.y <= 336) homeOpen(home.focus);   // 名前のあたりも「開く」
+        break;
+      }
+      default: break;
+    }
+    return;
+  }
+  switch (in.a) {   // CoreS3: 格子
+    case Action::Next: homePage(+1); break;
+    case Action::Prev: homePage(-1); break;
+    case Action::Scroll: homePage(in.cols ? in.cols : in.rows); break;
+    case Action::Tap: {
+      int k = ui::gridHit(homeCells, in.x, in.y);
+      if (k >= 0) {
+        home.pressed = homeCells[k].item;   // 押した手応えを 1 コマ見せてから開く
+        renderHome(0, home.pressed);
+        delay(60);
+        home.pressed = -1;
+        homeOpen(homeCells[k].item);
+      } else {
+        homePage(ui::gridStripHit(B, ui::gridPages((int)view.tiles.size()), in.x, in.y));
+      }
+      break;
+    }
+    default: break;
+  }
 }
 
 void handleInput(const ui::Input &in) {
   using ui::Action;
   if (in.a == Action::None) return;
-  if (in.a != Action::Scroll && (notice.length() || noticeErr.length())) setNotice("");
+  if (in.a != Action::Scroll && (notice.length() || noticeErr.length())) { setNotice(""); fullNext = true; }
+  if (view.kind == draw::Kind::Home) { homeInput(in); return; }
   switch (in.a) {
-    case Action::Next: nav.move(+1, enabledVec()); render(); break;
-    case Action::Prev: nav.move(-1, enabledVec()); render(); break;
+    case Action::Next: { int f = nav.focus, t = nav.top; nav.move(+1, enabledVec()); renderMove(f, t); break; }
+    case Action::Prev: { int f = nav.focus, t = nav.top; nav.move(-1, enabledVec()); renderMove(f, t); break; }
     case Action::Select: activateItem(nav.focus); break;
     case Action::Back: doBack(); break;
-    case Action::Scroll: nav.scroll(in.rows); render(); break;
+    case Action::Scroll: if (in.rows) { nav.scroll(in.rows); render(); } break;
     case Action::Tap: {
       int h = ui::hitTest(B, curCells, in.x, in.y);
       if (h >= 0) {
         nav.focus = curCells[h].item;
         activateItem(nav.focus);   // タップした行は、その場で決定
       } else if (screen == Screen::Clock) {
-        dispatch(B_TO_APPS);   // 時計の面のどこを押しても一覧へ
+        dispatch(B_TO_APPS);   // 時計の面のどこを押してもホームへ
       }
       break;
     }
@@ -1423,7 +1499,7 @@ void handleInput(const ui::Input &in) {
 // ------------------------------------------------------------ USB のシリアル（最小のコマンド）
 void serialHelp() {
   Serial.println("ControlDeck launcher " LAUNCHER_VERSION);
-  Serial.println("commands: ver | slots | pt | ledger | wifi | sd | diag | erase <ota_N の N> | prov {json} | prov test | help");
+  Serial.println("commands: ver | slots | pt | ledger | wifi | sd | diag | perf | erase <ota_N の N> | prov {json} | prov test | help");
 #if defined(BOARD_CORES3)
   Serial.println("sd files: caps | ls [-r] <dir> | put <path> <size> <crc32> | get <path> | sha <path> | rm <path> | mkdir <path> | install <id> | boot <id>");
 #endif
@@ -1461,7 +1537,7 @@ void serialCommand(String line) {
     store::save(cfg);
     catalogLoaded = false;
     Serial.printf("{\"ok\":1,\"ssid\":\"%s\",\"url\":\"%s\",\"key\":%d,\"name\":\"%s\"}\n", cfg.ssid.c_str(), cfg.url.c_str(), cfg.key.length() ? 1 : 0, cfg.name.c_str());
-    if (screen == Screen::Menu || screen == Screen::Clock) draw();
+    if (screen == Screen::Menu || screen == Screen::Clock || screen == Screen::Home || screen == Screen::Setup) redraw();
   } else if (line == "prov test") {
     // 保存した Wi-Fi に実際につなぎ、ControlDeck の目録まで取れるかを確かめる（つながらない理由を返す）
     if (!cfg.wifiSet()) { Serial.println("{\"ok\":0,\"stage\":\"wifi\",\"error\":\"no ssid\"}"); return; }
@@ -1500,6 +1576,115 @@ void serialCommand(String line) {
     Serial.printf("sd apps=%u\n", (unsigned)sdApps.size());
   } else if (line == "diag") {
     Serial.println(buildDiag());
+  } else if (line == "perf") {
+    // 今の画面を描く時間を出す（画面の変更の前後を比べる）。描くときと同じく CPU を 240MHz に上げて測る。
+    //   screen: 全部描き直すコマ。compose = 描くだけ・push = 送るだけ・frame = 実際の 1 コマ（render）
+    //   cpu: 80⇔240MHz の切り替えの時間と、80MHz のままで描いたときの compose
+    //   parts: 内訳。work: 仕事の量。slide / press / minute / move / progress: 部分だけ描き直すコマ（操作の途中の 1 コマ）
+    auto avg = [](uint32_t a, uint32_t b, int n) { return (unsigned)((b - a) / n); };
+    cpuSlow();
+    uint32_t u0 = micros();
+    cpuFast();
+    uint32_t u1 = micros();
+    cpuSlow();
+    uint32_t u2 = micros();
+    compose();   // 作り置き（font・アイコン）を温める
+    uint32_t u3 = micros();
+    for (int i = 0; i < 3; i++) compose();
+    uint32_t u4 = micros();
+    cpuFast();
+    fastfont::Stats f0 = fastfont::stats();
+    draw::TileStats ts0 = draw::tileStats();
+    uint32_t t0 = micros();
+    for (int i = 0; i < 10; i++) compose();
+    uint32_t t1 = micros();
+    fastfont::Stats f1 = fastfont::stats();
+    draw::TileStats ts1 = draw::tileStats();
+    for (int i = 0; i < 10; i++) {
+      if (!strip) { pushScreen(); continue; }
+      for (int ys = 0; ys < B.h; ys += kStripRows) { bindStrip(ys, min(kStripRows, B.h - ys)); pushRect(0, ys, B.w, min(kStripRows, B.h - ys)); }
+    }
+    uint32_t t2 = micros();
+    for (int i = 0; i < 10; i++) render();
+    uint32_t t3 = micros();
+    Serial.printf("perf screen=%d compose_us=%u push_us=%u frame_us=%u cpu_mhz=%u strip=%d\n", (int)screen, avg(t0, t1, 10), avg(t1, t2, 10), avg(t2, t3, 10),
+                  (unsigned)getCpuFrequencyMhz(), strip ? kStripRows : 0);
+    Serial.printf("perf cpu up_us=%u down_us=%u compose_80mhz_us=%u\n", (unsigned)(u1 - u0), (unsigned)(u2 - u1), avg(u3, u4, 3));
+    // 内訳: 塗りつぶしだけ／アイコンを作り置きから写すだけ／アイコンを毎回描く／文字 1 行（帯ごとの方式では、帯 1 本＝80 行の中で測る）
+    if (strip) bindStrip(0, kStripRows);
+    const int py = strip ? kStripRows / 2 : B.h / 2;
+    uint32_t a0 = micros();
+    for (int i = 0; i < 10; i++) cv.fillScreen(draw::kBg);
+    uint32_t a1 = micros();
+    unsigned cached = 0, direct = 0;
+    int nt = min((int)view.tiles.size(), 6), sz = B.round ? 128 : 56;
+    if (nt > 0) {
+      for (int i = 0; i < nt; i++) draw::tileFast(cv, B.w / 2, py, sz, view.tiles[i], B.round, sz, 0);
+      uint32_t b0 = micros();
+      for (int i = 0; i < nt; i++) draw::tileFast(cv, B.w / 2, py, sz, view.tiles[i], B.round, sz, 0);
+      uint32_t b1 = micros();
+      for (int i = 0; i < nt; i++) draw::tile(cv, B.w / 2, py, sz, view.tiles[i], B.round);
+      uint32_t b2 = micros();
+      cached = avg(b0, b1, nt);
+      direct = avg(b1, b2, nt);
+    }
+    const char *sample = tx::kPgKeepPower;
+    draw::text(cv, draw::f16(), draw::kFg, sample, 4, 4, lgfx::top_left);
+    uint32_t c0 = micros();
+    for (int i = 0; i < 10; i++) draw::text(cv, draw::f16(), draw::kFg, sample, 4, 4, lgfx::top_left);
+    uint32_t c1 = micros();
+    for (int i = 0; i < 10; i++) draw::text(cv, &fonts::lgfxJapanGothicP_16, draw::kFg, sample, 4, 4, lgfx::top_left);
+    uint32_t c2 = micros();
+    cv.setFont(draw::f16());
+    uint32_t c3 = micros();
+    for (int i = 0; i < 10; i++) cv.textWidth(sample);
+    uint32_t c4 = micros();
+    Serial.printf("perf parts fill_us=%u icon_cached_us=%u icon_direct_us=%u text_ram_us=%u text_flash_us=%u text_width_us=%u\n", avg(a0, a1, 10), cached, direct,
+                  avg(c0, c1, 10), avg(c1, c2, 10), avg(c3, c4, 10));
+    Serial.printf("perf work chars=%u font_walks=%u icon_renders=%u font_glyphs=%u font_ram=%u font_fallbacks=%u icons_cached=%u heap_internal=%u\n",
+                  (unsigned)(f1.lookups - f0.lookups) / 10, (unsigned)(f1.walks - f0.walks), (unsigned)(ts1.renders - ts0.renders), (unsigned)f1.glyphs, (unsigned)f1.ramBytes,
+                  (unsigned)f1.fallbacks, (unsigned)draw::tileCache().size(), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    render();
+    // 部分だけ描き直すコマ（実際の描画の関数をそのまま呼ぶ）
+    if (view.kind == draw::Kind::Home) {
+      if (B.round) {
+        float keep = home.shift;
+        while (draw::warmCarousel(view.tiles, home.focus)) {}
+        uint32_t s0 = micros();
+        for (int i = 0; i < 10; i++) { home.shift = (i & 1) ? 0.35f : 0.6f; renderHome(draw::kIcons); }
+        uint32_t s1 = micros();
+        home.shift = keep;
+        Serial.printf("perf slide frame_us=%u\n", avg(s0, s1, 10));
+      } else if (!view.tiles.empty() && !homeCells.empty()) {
+        int item = homeCells[0].item;
+        uint32_t s0 = micros();
+        for (int i = 0; i < 10; i++) { home.pressed = (i & 1) ? -1 : item; renderHome(0, item); }
+        uint32_t s1 = micros();
+        home.pressed = -1;
+        Serial.printf("perf press frame_us=%u\n", avg(s0, s1, 10));
+      }
+      uint32_t m0 = micros();
+      for (int i = 0; i < 10; i++) renderHome(draw::kTop);
+      uint32_t m1 = micros();
+      Serial.printf("perf minute frame_us=%u\n", avg(m0, m1, 10));
+    } else if (curCells.size() >= 2) {   // 一覧・時計: 選択が動いたコマ（2 行だけ）
+      int keep = nav.focus, fa = curCells[0].item, fb = curCells[1].item;
+      nav.focus = fa;
+      render();
+      uint32_t s0 = micros();
+      for (int i = 0; i < 10; i++) { int old = nav.focus; nav.focus = old == fa ? fb : fa; renderMove(old, nav.top); }
+      uint32_t s1 = micros();
+      nav.focus = keep;
+      Serial.printf("perf move frame_us=%u\n", avg(s0, s1, 10));
+    }
+    {   // 進み具合（インストール中の 1 回の更新。CPU の上げ下げを含む）
+      showProgress(tx::kPgInstall, tx::kPgKeepPower, 0);
+      uint32_t s0 = micros();
+      for (int i = 1; i <= 10; i++) showProgress(tx::kPgInstall, tx::kPgKeepPower, i * 0.02f);
+      uint32_t s1 = micros();
+      Serial.printf("perf progress frame_us=%u\n", avg(s0, s1, 10));
+    }
+    render();   // 元の画面へ戻す
   } else if (line.startsWith("erase ")) {
     int i = line.substring(6).toInt();
     if (i < 0 || i >= (int)slots.size()) { Serial.println("bad slot"); return; }
@@ -1552,10 +1737,10 @@ bool wantAuto(int &slot, bool stayFlag) {
   esp_reset_reason_t r = esp_reset_reason();
   if (ledger::lastBootFailed()) {
     failedBoot = true;
-    failedReason = "前の起動は確認できませんでした";
+    failedReason = tx::kFailedUnconfirmed;
   } else if (r == ESP_RST_PANIC || r == ESP_RST_INT_WDT || r == ESP_RST_TASK_WDT || r == ESP_RST_WDT || r == ESP_RST_BROWNOUT) {
     failedBoot = true;
-    failedReason = String("異常終了で戻りました（") + resetName(r) + "）";
+    failedReason = tf(tx::kFailedCrashFmt, resetName(r));
   }
   if (failedBoot || stayFlag || !cfg.autoStart) return false;
   int ls = slotByOff(ledger::lastOff());
@@ -1569,48 +1754,31 @@ bool wantAuto(int &slot, bool stayFlag) {
 
 // 1.5 秒の画面。タッチ・A・B のどれかでランチャーに留まる。true なら留まる
 bool splashStay(int slot) {
-  String name = slots[slot].known ? slots[slot].id : String("アプリ");
-  if (const ctl::App *a = findCat(slots[slot].id)) name = a->name;
+  draw::Tile t;   // 起動するアプリのアイコン（目録・SD はまだ読んでいないので、色と頭文字）
+  t.id = S(slots[slot].id);
+  t.name = slots[slot].known ? S(nameOfId(slots[slot].id)) : std::string(tx::kSplashApp);
   uint32_t t0 = millis();
   // PC が USB から再起動させたとき（ControlDeck の USB 設定・sdctl）は、命令が届くのを長めに待つ。
   // USB から 1 行でも届いたらランチャーに留まる（読むのは後の serialPoll。ここでは消さない）
   const uint32_t waitMs = esp_reset_reason() == ESP_RST_USB ? AUTO_SPLASH_USB_MS : AUTO_SPLASH_MS;
   M5.update();
+  draw::shown() = draw::kShownNone;
+  cpuFast();   // 最初のコマ（全部描く）だけ速く
   while (millis() - t0 < waitMs) {
     M5.update();
     if ((board::kHasButtons && (M5.BtnA.wasPressed() || M5.BtnB.wasPressed())) || M5.Touch.getDetail().wasPressed()) return true;
     if (Serial.available()) return true;
+    // 最初のコマだけ全部描いて送る。後は輪（棒）が伸びた分だけ描き、輪の帯を送る
     float f = (float)(millis() - t0) / waitMs;
-    cv.fillScreen(C_BG);
-    cv.setTextDatum(middle_center);
-    if (SMALL) {
-      cv.setFont(&fonts::lgfxJapanGothicP_28);
-      cv.setTextColor(C_FG);
-      cv.drawString(fit(name, W - 20), CX, 84);
-      cv.setFont(&fonts::lgfxJapanGothicP_24);
-      cv.setTextColor(C_ACCENT);
-      cv.drawString("を起動します", CX, 124);
-      cv.drawRoundRect(30, 160, W - 60, 14, 6, C_DIM);
-      cv.fillRoundRect(32, 162, (int)((W - 64) * f), 10, 4, C_ACCENT);
-      cv.setFont(&fonts::lgfxJapanGothicP_20);
-      cv.setTextColor(C_DIM);
-      cv.drawString("画面をさわるとランチャーに留まる", CX, 204);
-      pushScreen();
-      delay(20);
-      continue;
+    if (strip) {
+      bool first = draw::shown() != draw::kShownSplash;
+      auto fn = [&] { draw::splash(cv, B, t, f, board::kHasButtons); };
+      if (first || B.round) paint(0, 0, B.w, B.h, fn);
+      else paint(40, 172, B.w - 80, 8, fn);
+    } else {
+      pushDirty(draw::splash(cv, B, t, f, board::kHasButtons));
     }
-    cv.setFont(&fonts::lgfxJapanGothicP_28);
-    cv.setTextColor(C_FG);
-    cv.drawString(name, CX, 160);
-    cv.setFont(&fonts::lgfxJapanGothicP_24);
-    cv.setTextColor(C_ACCENT);
-    cv.drawString("を起動します", CX, 204);
-    cv.drawRoundRect(103, 250, 260, 14, 6, C_DIM);
-    cv.fillRoundRect(105, 252, (int)(256 * f), 10, 4, C_ACCENT);
-    cv.setFont(&fonts::lgfxJapanGothicP_20);
-    cv.setTextColor(C_DIM);
-    cv.drawString("タッチ・黄・青でランチャーに留まる", CX, 310);
-    pushScreen();
+    cpuSlow();
     delay(20);
   }
   return false;
@@ -1634,8 +1802,14 @@ void setup() {
   sdlock::handle();   // 画面と SD の直列化のロックを先に作る
   setBright(120);
   cv.setColorDepth(16);
-  cv.setPsram(true);
-  cv.createSprite(M5.Display.width(), M5.Display.height());
+  // CoreS3: 内蔵 RAM の帯 1 本に描く（PSRAM のスプライトは書くだけで遅い）。確保できなければ従来どおり PSRAM の全画面
+  if (board::kStripRender) strip = (uint8_t *)heap_caps_malloc((size_t)B.w * kStripRows * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  if (strip) {
+    bindStrip(0, kStripRows);
+  } else {
+    cv.setPsram(true);
+    cv.createSprite(M5.Display.width(), M5.Display.height());
+  }
   store::load(cfg);
   scanSlots();
   restoreClockFromRtc();
@@ -1681,7 +1855,7 @@ void setup() {
   }
   if (reqFlag && cfg.ready()) {   // アプリから「更新を頼む」で戻った
     refreshCatalog();
-    go(Screen::Apps);
+    go(Screen::Home);
     return;
   }
   // 留まるときの時刻合わせ（1 日 1 回まで。Wi-Fi は終わったらすぐ切る）
@@ -1699,6 +1873,7 @@ void setup() {
 }
 
 void loop() {
+  if (!animating) cpuSlow();   // 描き終わった。止まっている間は 80MHz
   M5.update();
   serialPoll();
   bool held = false;
@@ -1709,7 +1884,8 @@ void loop() {
       awake = true;
       dimmed = false;
       setBright(120);
-      draw();
+      if (board::kHasSd && sdPresent && screen == Screen::Home) rescanSd();   // 起こしたとき、SD の中身が変わっていれば拾う（ホームが最初の画面の機種）
+      redraw();
       delay(150);
       return;
     }
@@ -1727,15 +1903,30 @@ void loop() {
   static int shownPressed = -1;
   if (awake && reader.pressedBtn != shownPressed) {   // 帯のボタンを押している間は色を変える
     shownPressed = reader.pressedBtn;
-    if (in.a == ui::Action::None || (in.a != ui::Action::Next && in.a != ui::Action::Prev)) render();
+    if (in.a == ui::Action::None || (in.a != ui::Action::Next && in.a != ui::Action::Prev)) {
+      renderBar();
+    }
   }
 #endif
   if (awake) {
     handleInput(in);
-    if (screen == Screen::Clock) {   // 分が変わったら描き直す
+    if (animating) {   // カルーセルが滑っている間は、待たずに次のコマを描く
+      float t = (float)(millis() - animT0) / kSlideMs;
+      home.shift = animFrom * (1 - ui::easeOut(t));
+      if (t >= 1) { home.shift = 0; animating = false; }
+      renderHome(draw::kIcons);
+      delay(1);
+      return;
+    }
+    if (B.round && view.kind == draw::Kind::Home) draw::warmCarousel(view.tiles, home.focus);   // 手の空いたコマで、アイコンの作り置きを 1 つ作る
+    if (screen == Screen::Clock || screen == Screen::Home) {   // 分が変わったら描き直す（時計・ホームの時刻）
       struct tm tm;
       localTm(tm);
-      if (tm.tm_min != lastMinute) { lastMinute = tm.tm_min; draw(); }
+      if (tm.tm_min != lastMinute) {
+        bool first = lastMinute < 0;
+        lastMinute = tm.tm_min;
+        if (!first) { if (screen == Screen::Home) renderHome(draw::kTop); else render(); }
+      }
     }
   }
   delay(15);

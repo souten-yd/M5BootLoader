@@ -222,10 +222,28 @@ StopWatch は 2 → 3。途中の道が失敗したら（SD を抜いた・Wi-Fi
 | 方法 | いつ使う | やり方 |
 |---|---|---|
 | 目録（Wi-Fi） | 配る・更新する | GitHub Release に `<id>-launcher.bin`（StopWatch）と `<id>-cores3-launcher.bin`（CoreS3）を載せる。ControlDeck の `backend/app/companion/apps.py` の `APPS` に repo と資産名を足す（ControlDeck への PR）。管理者が画面で取り込むと、機器の一覧に出る |
-| SD（CoreS3） | 目録を通さず手元で入れる・素材ごと渡す | `tools/sdctl.py push-app --port …` で `/apps/<id>/app.bin` と `app.json`（`{"name","version","sha256"}`、任意で `description`・32×32 の `icon`）を置く。素材は `/apps/<id>/data/` へ |
+| SD（CoreS3） | 目録を通さず手元で入れる・素材ごと渡す | `tools/sdctl.py push-app --port …` で `/apps/<id>/app.bin` と `app.json`（`{"name","version","sha256"}`、任意で `description`・32×32 の `icon`・`color`。5.1）を置く。素材は `/apps/<id>/data/` へ |
 | USB で面へ直に | 開発中の差し替え | [rules.md](rules.md) 3 章の 2。書く前の確かめ（機器の MAC・`fuser`・区画表・控え）を必ずする |
 
-ランチャーは、目録や SD に新しい版があれば「更新あり」を出し、起動の操作で入れ替える。面が足りなければ、SD に元のあるアプリから古い順に空ける。
+ランチャーは、目録や SD に新しい版があれば「アップデートあり」を出し、起動の操作で入れ替える。面が足りなければ、SD に元のあるアプリから古い順に空ける。
+
+### 5.1 ホームのアイコン
+
+ランチャーのホームはアイコン式（StopWatch は横のカルーセル・CoreS3 は 3×2 の格子）。アプリは**何もしなくてもアイコンが出る**。
+
+| 何を用意するか | ホームでの見え方 |
+|---|---|
+| 何もしない | id から決まる色（12 色の見本のどれか。同じ id はいつも同じ色）のグラデーションに、**名前の頭文字**（英小文字は大文字） |
+| 色を名乗る（`"color": "#RRGGBB"`） | その色のグラデーションに頭文字。明るすぎる色は、白い字が読めるところまで自動で落とす |
+| 絵を渡す（`"icon"`） | 32×32 の絵を引き伸ばして、角を丸めて（StopWatch は丸く切り抜いて）出す |
+
+- `icon` の形: **32×32 画素・RGB565・リトルエンディアン・左上から行ごと・2048 バイトを base64**（2732 文字）。形が違えば無視して、色と頭文字になる。
+- 作り方: `tools/sdctl.py push-app <id> app.bin --name … --version … --icon icon.png [--color #RRGGBB]` が PNG を縮めて入れる。自分で作るなら
+  `python3 -c "import base64,struct,sys;from PIL import Image;print(base64.b64encode(b''.join(struct.pack('<H',((r&0xF8)<<8)|((g&0xFC)<<3)|(b>>3)) for r,g,b in Image.open(sys.argv[1]).convert('RGB').resize((32,32)).getdata())).decode())" icon.png`
+- 置く場所: SD は `/apps/<id>/app.json` の `icon`・`color`。目録（ControlDeck の `/companion/device/apps`）は各アプリの `icon`・`color`（ランチャー 0.4.0 から読む。どちらも任意）。両方にあれば SD が先。
+- 絵の作り方の目安: 32×32 を 4 倍（StopWatch の中央は 128px）まで引き伸ばすので、**細い線や小さい字を入れない**。StopWatch は円に切り抜くので、**大事な部分を中央の円（直径 32 の内接円）に収める**。背景は透明にせず塗る（透明は持てない）。
+- 状態の印（更新・未インストール・SD・前回起動・要注意）はランチャーがアイコンの四隅に重ねる。アプリの絵の四隅には大事なものを置かない。
+- 画面の見本は `tools/uishot`（host で全画面を PNG にする。`cmake -S tools/uishot -B build/uishot && cmake --build build/uishot && build/uishot/uishot <出力先>`）。
 
 ## 6. 仕上げの前の確かめ（PR を出す前）
 

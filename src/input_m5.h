@@ -3,7 +3,8 @@
 // （CoreS3 は電源ボタンとタッチだけ。次・前・決定・戻るはタッチの帯などで作る）。
 //   黄の短押し=次 / 長押し(0.6 秒・離す前に効く・押しっぱなしで繰り返す)=前 / 青の短押し=決定 / 青の長押し=戻る
 //   タップ: 押した場所で当て、離したときに確定。1.2 秒未満・動きが 48px 以内なら、少し動いても長めでもタップ。
-//   縦に 48px を超えて動いたら、なぞりで一覧を送る（64px で 1 行）。消灯から起こした押下は操作にしない。
+//   48px を超えて動いたら、なぞり。動き出しが縦なら一覧を送り（64px で 1 行・Input::rows）、横ならホームのアイコンを送る
+//   （64px で 1 つ・Input::cols）。消灯から起こした押下は操作にしない。
 #pragma once
 #include <M5Unified.h>
 #include "ui.h"
@@ -12,11 +13,11 @@ namespace inputm5 {
 
 struct Reader {
   ui::ButtonMachine a, b;
-  bool tDown = false, tWake = false, scrolling = false;
-  int tx0 = 0, ty0 = 0, anchorY = 0;
+  bool tDown = false, tWake = false, scrolling = false, horiz = false;
+  int tx0 = 0, ty0 = 0, anchorY = 0, anchorX = 0;
   uint32_t tT0 = 0;
   static constexpr uint32_t kTapMaxMs = 1200;
-  static constexpr int kTapMove = 48, kRowPx = 64;
+  static constexpr int kTapMove = 48, kRowPx = 64, kColPx = 64;
 
   Reader() { b.repeatMs = 0; }
 
@@ -37,9 +38,14 @@ struct Reader {
     if (tDown && t.isPressed() && (abs(t.x - tx0) > kTapMove || abs(t.y - ty0) > kTapMove)) {   // なぞり
       tDown = false;
       scrolling = !tWake;
+      horiz = ui::swipeHorizontal(t.x - tx0, t.y - ty0);
       anchorY = ty0;
+      anchorX = tx0;
     }
-    if (scrolling && t.isPressed()) {
+    if (scrolling && horiz && t.isPressed()) {
+      if (anchorX - t.x >= kColPx) { anchorX -= kColPx; in.a = ui::Action::Scroll; in.cols = +1; }
+      else if (t.x - anchorX >= kColPx) { anchorX += kColPx; in.a = ui::Action::Scroll; in.cols = -1; }
+    } else if (scrolling && t.isPressed()) {
       if (anchorY - t.y >= kRowPx) { anchorY -= kRowPx; in.a = ui::Action::Scroll; in.rows = +1; }
       else if (t.y - anchorY >= kRowPx) { anchorY += kRowPx; in.a = ui::Action::Scroll; in.rows = -1; }
     }

@@ -12,7 +12,7 @@
   get <sd_path> <local>
   sha <sd_path>
   rm <sd_path>   mkdir <sd_dir>
-  push-app <id> <firmware.bin> --name N --version V [--description D] [--icon icon.png] [--install]
+  push-app <id> <firmware.bin> --name N --version V [--description D] [--icon icon.png] [--color #RRGGBB] [--install]
                                          /apps/<id>/app.bin と app.json（sha256 入り）を置く。--install は USB で「SD から面へ入れる」まで行う
   install <id> / boot <id>               機器に SD から面へ入れさせる・起動させる（USB のみ）
   apps                                   SD のアプリの一覧
@@ -22,6 +22,7 @@
 
 USB を開くとき DTR/RTS を動かさない（USB-Serial-JTAG はこれでリセットされることがある）。
 """
+import re
 import argparse, base64, hashlib, json, os, struct, sys, threading, time, zlib
 
 BLOCK_DEFAULT, WINDOW_DEFAULT = 16384, 2
@@ -372,6 +373,9 @@ def push_app(a, t):
     meta = {"name": a.name or id_, "version": a.version or "1", "sha256": sha256_file(binp)}
     if a.description: meta["description"] = a.description
     if a.icon: meta["icon"] = icon_b64(a.icon)
+    if a.color:
+        if not re.fullmatch(r"#?[0-9a-fA-F]{6}", a.color): raise SystemExit("--color は #RRGGBB の形で")
+        meta["color"] = a.color if a.color.startswith("#") else "#" + a.color
     t.put_file("/apps/%s/app.bin" % id_, binp)
     t.put_bytes("/apps/%s/app.json" % id_, json.dumps(meta, ensure_ascii=False).encode())
     print("登録しました /apps/%s（%d バイト sha256 %s…）" % (id_, size, meta["sha256"][:12]))
@@ -396,7 +400,7 @@ def main():
     ap.add_argument("cmd")
     ap.add_argument("args", nargs="*")
     ap.add_argument("--port")
-    ap.add_argument("--name"); ap.add_argument("--version"); ap.add_argument("--description"); ap.add_argument("--icon")
+    ap.add_argument("--name"); ap.add_argument("--version"); ap.add_argument("--description"); ap.add_argument("--icon"); ap.add_argument("--color", help="アイコンの色 #RRGGBB（絵が無いとき）")
     ap.add_argument("--install", action="store_true")
     ap.add_argument("--delete-extra", action="store_true"); ap.add_argument("--verify", action="store_true"); ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--last", nargs="*", help="sync で最後に送るファイル（SD のフォルダからの相対）")
