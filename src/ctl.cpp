@@ -1,6 +1,7 @@
 #include "ctl.h"
 #include "sdcat.h"
 #include "boardq.h"
+#include "../shim/launcher_wifi.h"
 #include <HTTPClient.h>
 #include <WiFi.h>
 #ifndef LAUNCHER_NO_TLS
@@ -49,10 +50,21 @@ bool wifiConnect(const Cfg &c, uint32_t timeoutMs) {
   // 弱い方を選ぶと鍵の交換が時間切れ（reason 15）になる（2026-12-06 StopWatch）。全チャンネルを調べて最も強い AP へ。
   WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
   WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
-  WiFi.begin(c.ssid.c_str(), c.pass.c_str());
-  uint32_t t0 = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - t0 < timeoutMs) delay(50);
-  return WiFi.status() == WL_CONNECTED;
+  // 予備（ssid2）があるときだけスキャンして順を決める（shim/launcher_wifi.h。アプリの shim と同じ規則）。1 回ごとに timeoutMs
+  bool hasS = c.ssid2.length() > 0, pVis = false, sVis = false;
+  if (hasS) {
+    int n = WiFi.scanNetworks(false, false);
+    for (int i = 0; i < n; i++) { String s = WiFi.SSID(i); if (s == c.ssid) pVis = true; if (s == c.ssid2) sVis = true; }
+    WiFi.scanDelete();
+  }
+  int used = launcher::wifi::connectInOrder(launcher::wifi::order(hasS, pVis, sVis), [&](int w) {
+    if (w == launcher::wifi::Secondary) WiFi.begin(c.ssid2.c_str(), c.pass2.c_str()); else WiFi.begin(c.ssid.c_str(), c.pass.c_str());
+    uint32_t t0 = millis();
+    while (WiFi.status() != WL_CONNECTED && millis() - t0 < timeoutMs) delay(50);
+    return WiFi.status() == WL_CONNECTED;
+  });
+  if (used >= 0) Serial.printf("wifi: %s\n", used == launcher::wifi::Secondary ? "secondary" : "primary");   // SSID・パスワードは出さない
+  return used >= 0;
 }
 
 void wifiOff() {

@@ -20,6 +20,7 @@
 #include "launcher_chain.h"
 #include "launcher_env.h"
 #include "launcher_plan.h"
+#include "launcher_wifi.h"
 
 namespace launcher {
 namespace assets {
@@ -100,7 +101,7 @@ struct SdSource : Source, Sink {
 
 // ---- ストリーミング（<abase>/<path>。機器の鍵で Bearer）
 struct HttpSource : Source {
-  String base, ssid, pass, key;
+  String base, ssid, pass, ssid2, pass2, key;   // ssid2/pass2 = 予備の接続先（無ければ空）
   uint32_t failUntil = 0;   // Wi-Fi が繋がらなかったら、しばらく試さない（読むたびに待たない）
   String szPath;
   uint32_t szVal = 0;
@@ -112,9 +113,20 @@ struct HttpSource : Source {
     WiFi.mode(WIFI_STA);
     WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
     WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
-    WiFi.begin(ssid.c_str(), pass.c_str());
-    uint32_t t0 = millis();
-    while (WiFi.status() != WL_CONNECTED && millis() - t0 < 10000) delay(50);
+    // 予備があるときだけスキャンして順を決める（shim/launcher_wifi.h。ランチャーの ctl::wifiConnect と同じ規則）。アプリは止まっているので 1 回ずつ 10 秒
+    bool hasS = ssid2.length() > 0, pVis = false, sVis = false;
+    if (hasS) {
+      int n = WiFi.scanNetworks(false, false);
+      for (int i = 0; i < n; i++) { String s = WiFi.SSID(i); if (s == ssid) pVis = true; if (s == ssid2) sVis = true; }
+      WiFi.scanDelete();
+    }
+    int used = launcher::wifi::connectInOrder(launcher::wifi::order(hasS, pVis, sVis), [&](int w) {
+      if (w == launcher::wifi::Secondary) WiFi.begin(ssid2.c_str(), pass2.c_str()); else WiFi.begin(ssid.c_str(), pass.c_str());
+      uint32_t t0 = millis();
+      while (WiFi.status() != WL_CONNECTED && millis() - t0 < 10000) delay(50);
+      return WiFi.status() == WL_CONNECTED;
+    });
+    if (used >= 0) Serial.printf("[shim] wifi: %s\n", used == launcher::wifi::Secondary ? "secondary" : "primary");
     if (WiFi.status() == WL_CONNECTED) { failUntil = 0; return true; }
     failUntil = millis() + 30000;
     return false;
@@ -242,7 +254,7 @@ inline void begin(const char *id, const Builtin *table = nullptr, size_t n = 0, 
   // 取り寄せ先: ランチャーが同じ id で渡した abase を優先。違う id・空なら自分で組み立てる（url が無ければ空＝ストリーミングは使わない）
   s.http.base = (s.env.fromLauncher && s.env.abase.length() && s.env.id == id) ? s.env.abase
               : (net.url.length() ? assetBase(net.url, id) : String(""));
-  s.http.ssid = net.ssid; s.http.pass = net.pass; s.http.key = net.key;
+  s.http.ssid = net.ssid; s.http.pass = net.pass; s.http.ssid2 = net.ssid2; s.http.pass2 = net.pass2; s.http.key = net.key;
   s.builtin.tbl = table; s.builtin.cnt = n;
   s.chain = Chain();
   s.chain.src[(int)Route::Sd] = &s.sd;

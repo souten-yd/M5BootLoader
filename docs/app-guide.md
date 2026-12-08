@@ -23,7 +23,7 @@
    - **ストリーミング**: ControlDeck（LAN）から、要る分だけ HTTP で取り寄せる。SD の無い StopWatch の主な道。
 
    **どの道を使うかは自動で決まる。利用者は何も設定しない。** ランチャーが起動の直前に「今の環境」（SD が読めたか・通信できる設定か）をアプリへ渡し、shim の共通の部品（`shim/launcher_assets.h`）が、SD → ストリーミング → 本体の順に試す。アプリは `launcher::assets::begin(...)` と `launcher::assets::read(...)` を呼ぶだけで、素材がどこから来たかを知らなくてよい。**どの道でも取れないときは本体（基本の素材）に落ちて、止まらずに動き続ける。**
-3. **ランチャーの shim を入れる**（`shim/` の `launcher_shim.h`・`launcher_assets.h` と、それが読む `launcher_env.h`・`launcher_chain.h`・`launcher_plan.h` を全部アプリへ写す）。`setup()` の最初で `launcher::begin("<id>", 版)`、30 秒ほど動いたら `launcher::confirm()`、戻る操作は `launcher::back()`。
+3. **ランチャーの shim を入れる**（`shim/` の `launcher_shim.h`・`launcher_assets.h` と、それが読む `launcher_env.h`・`launcher_chain.h`・`launcher_plan.h`・`launcher_wifi.h` を全部アプリへ写す）。`setup()` の最初で `launcher::begin("<id>", 版)`、30 秒ほど動いたら `launcher::confirm()`、戻る操作は `launcher::back()`。
 4. **自分の OTA（`Update`）を持たない。** 更新はランチャー（目録・SD）が行う。
 5. **`pio run -t upload` は使わない。** 実機へ書く前に [rules.md](rules.md) を読む。
 6. **大きさ**: 像は 64KB 以上 4MB 以下（ControlDeck の目録の上限）。それより大きい素材は、本体に埋め込まず SD かストリーミングへ回す。
@@ -136,7 +136,7 @@ constexpr bool kHasKeys = false; constexpr bool kHasSd = true;
 #include <M5Unified.h>
 #if APP_LAUNCHER
 #include "launcher_shim.h"     // このリポジトリの shim/ から写す（目印を volatile で読む版）
-#include "launcher_assets.h"   // 素材の共通の部品（launcher_env.h・launcher_chain.h・launcher_plan.h も同じ所へ写す）
+#include "launcher_assets.h"   // 素材の共通の部品（launcher_env.h・launcher_chain.h・launcher_plan.h・launcher_wifi.h も同じ所へ写す）
 #endif
 
 static const uint8_t kLogo[] = { /* 基本の素材（本体に埋め込む） */ };
@@ -189,6 +189,8 @@ void loop() {
 | `abase` | 文字列 | 素材の取り寄せ先 `<url>/api/v1/companion/device/apps/<id>/data`（`net` が 0 なら空） |
 
 鍵・パスワードは `cdenv` に写さない。Wi-Fi・url・key は NVS の `cdwifi`・`cdctl` を読む（書かない・ログに出さない）。
+
+**予備の Wi-Fi**: `cdwifi` の `ssid2`・`pass2`（ControlDeck で登録する 2 つめの接続先。無ければ空）も shim が読み、プライマリが見えずセカンダリが見えるときはセカンダリへつなぐ（順序は `shim/launcher_wifi.h`・design.md 20 章）。**アプリ側で `launcher_wifi.h` を含む新しい shim へ更新しないと、予備は使われない**（古い shim はプライマリだけ）。
 
 **道の順**（`shim/launcher_plan.h` の `launcher::plan(boardHasSd, sd, net)`・host 試験あり）:
 1. **SD**: `sd` が 1 のときだけ（CoreS3）。`/apps/<id>/data/<パス>`

@@ -35,14 +35,14 @@ inline Env env() {
 
 // ランチャーの設定の読み取り（読むだけ）
 struct Net {
-  String ssid, pass, url, key;
+  String ssid, pass, ssid2, pass2, url, key;   // ssid2/pass2 = 予備の接続先（無ければ空）
   bool ready() const { return ssid.length() && url.length() && key.length(); }
 };
 
 inline Net readNet() {
   Net n;
   Preferences p;
-  if (p.begin("cdwifi", true)) { n.ssid = p.getString("ssid", ""); n.pass = p.getString("pass", ""); p.end(); }
+  if (p.begin("cdwifi", true)) { n.ssid = p.getString("ssid", ""); n.pass = p.getString("pass", ""); n.ssid2 = p.getString("ssid2", ""); n.pass2 = p.getString("pass2", ""); p.end(); }
   if (p.begin("cdctl", true)) { n.url = p.getString("url", ""); n.key = p.getString("key", ""); p.end(); }
   return n;
 }
