@@ -84,7 +84,7 @@ Launcher から**借りる考え方**: 区画の読み取り（アプリの有�
 | アプリの一覧 | 3 面を読む（先頭 0xE9 とアプリ記述の検査）→ 台帳の名前・版と、目録（ControlDeck）を突き合わせて **入っている（緑）／更新あり（橙）／未導入（灰）／ランチャーの更新が必要（赤）** を出す。4 件ずつのページ（A ボタンでページ送り）。タッチで詳細へ | 実装済み |
 | 詳細 | 起動／入れる・更新する／前の版で起動／削除（2 回押し）。電池が条件に満たないときの理由を出す | 実装済み |
 | 起動 | 自動起動・選んで起動・前の版で起動（5 章）。試行を台帳へ書く → `esp_ota_set_boot_partition` → 再起動 | 実装済み |
-| Wi-Fi の設定・組み付け | **2026-12-06 から USB シリアルの `prov` だけ**（ControlDeck の設定 › コンパニオン機器 › USB でつないで登録が送る。16 章）。機器の上の設定ページ（アクセスポイント `ControlDeck-XXXX`）は廃止し、メニュー › 「設定（Wi-Fi・ControlDeck）」は今の Wi-Fi 名・住所・組み付けの有無を読むだけで出す。NVS `cdwifi`（`ssid`・`pass`。予備は `ssid2`・`pass2`・無ければ空＝予備なし・20 章）・`cdctl`（`url`・`key`・`name`・`tz`）へ保存。**既存の `cdcomp`（0.4.x）に Wi-Fi・住所・鍵があれば最初の起動で読んで取り込む**。移行の間は `cdcomp` にも写しを書く（0.4.x のコンパニオンが読めるように） | 実装済み |
+| Wi-Fi の設定・組み付け | **2026-12-06 から USB シリアルの `prov` だけ**（ControlDeck の設定 › コンパニオン機器 › USB でつないで登録が送る。16 章）。機器の上の設定ページ（アクセスポイント `ControlDeck-XXXX`）は廃止し、メニュー › 「設定（Wi-Fi・ControlDeck）」は今の Wi-Fi 名・住所・組み付けの有無を読むだけで出す。NVS `cdwifi`（`ssid`・`pass`。予備は `ssid2`・`pass2`・無ければ空＝予備なし・21 章）・`cdctl`（`url`・`key`・`name`・`tz`）へ保存。**既存の `cdcomp`（0.4.x）に Wi-Fi・住所・鍵があれば最初の起動で読んで取り込む**。移行の間は `cdcomp` にも写しを書く（0.4.x のコンパニオンが読めるように） | 実装済み |
 | 目録と入れる | `GET /companion/device/apps`（7.4）。形は `{apps:[{id,name,version,size,sha256,min_launcher,url}]}`（欠けた項目のものは捨てる・最大 8 件）。入れる先は `chooseTarget`（空き面 → 同じアプリの控えの面 → 2 面持つ別のアプリの控えの面。**起動する面は壊さない**）。書き込みは `esp_ota_begin(区画)`（Arduino の `Update` は「次の面」を選べないので使わない）。書きながら sha256・大きさ・Content-Length を照合し、合ったときだけ台帳 `sN` を更新。**失敗・不一致は先頭の 4KB を消して画像を無効にし、台帳の面も空にする**（途中の画像を起動しない）。進み具合を 2% ごとに描く。**電池は充電中か 50% 以上**。`min_launcher` が今の版より新しければ拒否 | 実装済み |
 | 待ち受け（時刻） | 6.1 の案 B（決定済み）: HH:MM・日付（曜日つき）・電池・充電中。RTC（RX8130）を読み、**SNTP（ntp.nict.jp・pool.ntp.org）で 1 日 1 回まで**合わせる（失敗したら ControlDeck の `/device/status` の `now`）。時差は `/device/status` の `utc_offset_min`（`cdctl` の `tz`）。留まって起動したときだけ（自動起動で出るときは何もしない）、Wi-Fi は合わせたらすぐ切る。12 秒で暗く・45 秒で消灯。復帰の入力は操作に使わない | 実装済み |
 | 診断 | 画面（版・heap・psram・電池・リセット理由・try/ok・各面）・USB のシリアル・**ControlDeck へ（`POST /device/diag`、`kind=launcher`）**。ControlDeck は入れ子 1 段・文字列のみを残すため、面は `"id|版"` の文字列の配列（`slots`）で送り、`ota` 欄に人が読める 1 行（各面の版・直近の入れた結果）を入れる。送るのは目録を取った同じ接続のついで・入れた後・メニューの「診断 › 送る」。**ControlDeck の `diag._KEYS` に `kind`・`slots`・`ledger` を足す必要がある**（足すまでは `ota` 欄だけが残る） | 実装済み（ControlDeck 側は別 PR） |
@@ -632,7 +632,7 @@ StopWatch と CoreS3 で共通の「正本（目録・SD）と面（キャッシ
 2. 各 `--stop-after` の後、USB なしで最後まで進み、`selfupdate status` が `record none`・`ver` が新しい版・`pt` に写しの区画が残っていないこと。
 3. 機器の bootloader がロールバックに対応するか: `--stop-after trial` の後、factory へ戻って切り替えをやり直す（シリアルの `[self] resume phase=trial … tries=2`）なら対応、写しが続けて起動する（`boots=2`）なら非対応。
 
-## 20. 予備の Wi-Fi 接続先（セカンダリ）
+## 21. 予備の Wi-Fi 接続先（セカンダリ）
 
 利用者の依頼: ControlDeck で登録するときに、プライマリに加えて 2 つめの接続先も登録し、プライマリが見つからずセカンダリが見つかればセカンダリへつなぐ。
 

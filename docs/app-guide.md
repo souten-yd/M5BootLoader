@@ -190,7 +190,7 @@ void loop() {
 
 鍵・パスワードは `cdenv` に写さない。Wi-Fi・url・key は NVS の `cdwifi`・`cdctl` を読む（書かない・ログに出さない）。
 
-**予備の Wi-Fi**: `cdwifi` の `ssid2`・`pass2`（ControlDeck で登録する 2 つめの接続先。無ければ空）も shim が読み、プライマリが見えずセカンダリが見えるときはセカンダリへつなぐ（順序は `shim/launcher_wifi.h`・design.md 20 章）。**アプリ側で `launcher_wifi.h` を含む新しい shim へ更新しないと、予備は使われない**（古い shim はプライマリだけ）。
+**予備の Wi-Fi**: `cdwifi` の `ssid2`・`pass2`（ControlDeck で登録する 2 つめの接続先。無ければ空）も shim が読み、プライマリが見えずセカンダリが見えるときはセカンダリへつなぐ（順序は `shim/launcher_wifi.h`・design.md 21 章）。**アプリ側で `launcher_wifi.h` を含む新しい shim へ更新しないと、予備は使われない**（古い shim はプライマリだけ）。
 
 **道の順**（`shim/launcher_plan.h` の `launcher::plan(boardHasSd, sd, net)`・host 試験あり）:
 1. **SD**: `sd` が 1 のときだけ（CoreS3）。`/apps/<id>/data/<パス>`

@@ -121,6 +121,7 @@ struct HttpSource : Source {
       WiFi.scanDelete();
     }
     int used = launcher::wifi::connectInOrder(launcher::wifi::order(hasS, pVis, sVis), [&](int w) {
+    if (WiFi.status() != WL_CONNECTED && w == launcher::wifi::Secondary) { WiFi.disconnect(false, false); delay(100); }   // 失敗したプライマリの再試行を止めてから
       if (w == launcher::wifi::Secondary) WiFi.begin(ssid2.c_str(), pass2.c_str()); else WiFi.begin(ssid.c_str(), pass.c_str());
       uint32_t t0 = millis();
       while (WiFi.status() != WL_CONNECTED && millis() - t0 < 10000) delay(50);
