@@ -1019,6 +1019,7 @@ View buildView() {
       v.title = tx::kSetupTitle;
       v.items.push_back(mkInfo(tx::kSetupHow, tx::kSetupHowSub, C_ACCENT));
       v.items.push_back(mkInfo(tx::kSetupWifi, cfg.wifiSet() ? cfg.ssid : String(tx::kUnset), cfg.wifiSet() ? C_DIM : C_WARN));
+      v.items.push_back(mkInfo(tx::kSetupWifi2, cfg.ssid2.length() ? cfg.ssid2 : String(tx::kNone), C_DIM));
       v.items.push_back(mkInfo(tx::kSetupUrl, cfg.url.length() ? cfg.url : String(tx::kUnset), cfg.url.length() ? C_DIM : C_WARN));
       v.items.push_back(mkInfo(tx::kSetupPair, cfg.key.length() ? tf(tx::kSetupPairedFmt, cfg.name.c_str()) : String(tx::kUnpaired), cfg.key.length() ? C_DIM : C_WARN));
       v.pin = mk(tx::kBack, B_BACK);
@@ -2241,6 +2242,12 @@ void serialCommand(String line) {
     Cfg next = cfg;
     if (d["ssid"].is<const char *>()) next.ssid = d["ssid"].as<String>();
     if (d["pass"].is<const char *>()) next.pass = d["pass"].as<String>();
+    // 予備: キーが無ければ今のまま。"ssid2":"" で予備ごと消す（pass2 も）。ssid2 があって pass2 が無ければ pass2 は空にする（古い接続先の鍵を新しい接続先へ残さない）
+    if (d["ssid2"].is<const char *>()) {
+      next.ssid2 = d["ssid2"].as<String>();
+      next.pass2 = "";
+    }
+    if (d["pass2"].is<const char *>()) next.pass2 = d["pass2"].as<String>();
     if (d["url"].is<const char *>()) { String u = d["url"].as<String>(); while (u.endsWith("/")) u.remove(u.length() - 1); next.url = u; }
     if (d["key"].is<const char *>()) next.key = d["key"].as<String>();
     if (d["name"].is<const char *>() && d["name"].as<String>().length()) next.name = d["name"].as<String>().substring(0, 32);
@@ -2248,7 +2255,7 @@ void serialCommand(String line) {
     cfg = next;
     store::save(cfg);
     catalogLoaded = false;
-    Serial.printf("{\"ok\":1,\"ssid\":\"%s\",\"url\":\"%s\",\"key\":%d,\"name\":\"%s\"}\n", cfg.ssid.c_str(), cfg.url.c_str(), cfg.key.length() ? 1 : 0, cfg.name.c_str());
+    Serial.printf("{\"ok\":1,\"ssid\":\"%s\",\"ssid2\":\"%s\",\"url\":\"%s\",\"key\":%d,\"name\":\"%s\"}\n", cfg.ssid.c_str(), cfg.ssid2.c_str(), cfg.url.c_str(), cfg.key.length() ? 1 : 0, cfg.name.c_str());
     if (screen == Screen::Menu || screen == Screen::Clock || screen == Screen::Home || screen == Screen::Setup) redraw();
   } else if (line == "prov test") {
     // 保存した Wi-Fi に実際につなぎ、ControlDeck の目録まで取れるかを確かめる（つながらない理由を返す）

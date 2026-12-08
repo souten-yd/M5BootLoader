@@ -219,6 +219,7 @@ static std::vector<Scene> scenes() {
     v.title = tx::kSetupTitle;
     v.items.push_back(info(tx::kSetupHow, tx::kSetupHowSub, draw::kAccent));
     v.items.push_back(info(tx::kSetupWifi, "home-ap", draw::kFg));
+    v.items.push_back(info(tx::kSetupWifi2, tx::kNone, draw::kFg));
     v.items.push_back(info(tx::kSetupUrl, "https://deck.example.lan:8443", draw::kFg));
     v.items.push_back(info(tx::kSetupPair, tx::kUnpaired, draw::kWarn));
     v.pin = mk(tx::kBack);
