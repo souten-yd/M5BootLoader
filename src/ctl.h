@@ -38,6 +38,17 @@ struct LauncherOffer {
 int fetchLauncher(const Cfg &c, LauncherOffer &out, String &error);
 // 配信の url（/api/v1 からの相対・絶対のどちらも受ける）。?board=<機種> を付ける
 String launcherBinUrl(const Cfg &c, const LauncherOffer &o);
+// 素材の取り寄せ（SD の差分更新・design.md 20 章）。GET /companion/device/apps/<id>/<path>。path は URL エンコード済み（"data-index" か "data/<相対パス>"）。
+// 届いた分を sink(buf, n, user) へ渡す。sink が false を返したら受信をやめる（stopped）。ifNoneMatch が空でなければ If-None-Match を付ける。
+using Sink = bool (*)(const uint8_t *, size_t, void *);
+struct GetResult {
+  int code = -1;            // HTTP の状態（通信できなければ -1）
+  int retryAfter = 0;       // 429 の Retry-After（秒）
+  bool stopped = false;     // sink が止めた
+  bool complete = false;    // 最後まで受け取った（200 のとき）
+  String err;
+};
+GetResult dataGet(const Cfg &c, const String &apiPath, const String &ifNoneMatch, Sink sink, void *user, uint32_t timeoutMs = 15000);
 // "0.4.5" 同士の比較（a が新しければ正）
 int cmpVer(const String &a, const String &b);
 }  // namespace ctl

@@ -27,6 +27,7 @@
 #include "sdfile.h"
 #include "sdremote.h"
 #include "sdstore.h"
+#include "sdsyncrun.h"
 #else
 #include "input_m5.h"
 #endif
@@ -35,6 +36,7 @@
 #include "ptable.h"
 #include "sdcat.h"
 #include "sdlock.h"
+#include "sdsync.h"
 #include "selfupd.h"
 #include "ptflash.h"
 #include "store.h"
@@ -94,8 +96,8 @@ struct Err { uint32_t t; String m; } errRing[20];
 int errCount = 0;
 
 M5Canvas cv(&M5.Display);
-enum class Screen { Clock, Home, Detail, Menu, Diag, Setup, Result, Confirm, ConfirmBoot, ConfirmSelf } screen = Screen::Clock;
-enum Bid { B_NONE, B_BOOT, B_INSTALL, B_PREV, B_DEL, B_BACK, B_TO_APPS, M_OPEN, M_SETUP, M_REFRESH, M_TIME, M_AUTO, M_DIAG, M_SENDDIAG, M_SDSCAN, R_BOOT, C_DELDO, C_BOOTGO, B_SDBOOT, C_INFO, M_SELF, C_SELFGO, B_ROW0 = 100 };
+enum class Screen { Clock, Home, Detail, Menu, Diag, Setup, Result, Confirm, ConfirmBoot, ConfirmSelf, ConfirmSync } screen = Screen::Clock;
+enum Bid { B_NONE, B_BOOT, B_INSTALL, B_PREV, B_DEL, B_BACK, B_TO_APPS, M_OPEN, M_SETUP, M_REFRESH, M_TIME, M_AUTO, M_DIAG, M_SENDDIAG, M_SDSCAN, R_BOOT, C_DELDO, C_BOOTGO, B_SDBOOT, C_INFO, M_SELF, C_SELFGO, B_SYNC, C_SYNCGO, C_SYNCSKIP, B_ROW0 = 100 };
 
 using draw::Item;
 using draw::View;
@@ -113,6 +115,17 @@ bool navReset = true;
 InputReader reader;
 
 String detailId;
+// 素材の更新（SD・CoreS3。design.md 20 章）の確認の画面が持つ内容。Manual = 手で「素材を更新」・Install = 目録からのインストール・アップデートに続けて取り込む・Launch = 起動の前の確認
+enum class SyncMode { Manual, Install, Launch };
+struct SyncCtx {
+  SyncMode mode = SyncMode::Manual;
+  String id, name;
+  sdsync::Work w;            // Manual: 計画した作業（件数・取る大きさ）
+  uint64_t dataBytes = 0;    // Install・Launch: 目録の合計の大きさ（計画の前の見込み）
+  uint32_t files = 0;
+  uint32_t appSize = 0;      // Install: アプリの bin の大きさ
+  int slot = -1;             // Launch: 起動する区画
+} sy;
 int bootTarget = -1;    // 「戻れないアプリです」の確認の対象（slots の番号）
 int pendingBoot = -1;   // 入れた直後に「この版で起動」できる区画の開始位置（-1 = なし）
 String resultTitle, resultLine;
@@ -148,6 +161,7 @@ void logErr(const String &m) {
 }
 
 String fmtMB(uint32_t bytes) { return String(bytes / 1048576.0, 1) + "MB"; }
+String fmtSize(uint64_t b) { return b >= 1073741824ull ? String(b / 1073741824.0, 1) + "GB" : String(b / 1048576.0, 1) + "MB"; }
 String hex6(uint32_t v) { char b[16]; snprintf(b, sizeof(b), "0x%06X", (unsigned)v); return b; }
 int batteryPct() { return M5.Power.getBatteryLevel(); }
 bool charging() { return M5.Power.isCharging(); }
@@ -425,7 +439,10 @@ String confirmKey(uint32_t off) { char b[12]; snprintf(b, sizeof(b), "w%x", (uns
 
 // 起動操作の入口。CoreS3 で shim を持たないアプリは、戻れないことを確認してから起動する（1 回確認したら、その区画では聞かない）
 void go(Screen s);
-void launchSlot(int i) {
+bool syncLaunchPrompt(int slot);
+void syncCheckIds(const std::vector<String> &ids);
+void launchSlot(int i, bool prompt = true) {
+  if (prompt && syncLaunchPrompt(i)) return;   // 素材の更新があるときは、起動の前に聞く（CoreS3）
   if (board::kWarnNoShim && !hasShim(i) && !ledger::has(confirmKey(slots[i].off).c_str())) {
     bootTarget = i;
     go(Screen::ConfirmBoot);
@@ -513,8 +530,9 @@ bool cpuBoosted = false;
 void cpuFast() {
   if (!cpuBoosted) { setCpuFrequencyMhz(240); cpuBoosted = true; }
 }
+bool cpuHold = false;   // 素材の取り込み中は 240MHz のまま（Wi-Fi の速さのため）
 void cpuSlow() {
-  if (cpuBoosted) { setCpuFrequencyMhz(80); cpuBoosted = false; }
+  if (cpuBoosted && !cpuHold) { setCpuFrequencyMhz(80); cpuBoosted = false; }
 }
 // 帯ごとに描く方式（CoreS3）。画面のスプライトを PSRAM に置くと、書くだけで遅い（2026-12-08 実測: 320×240 の塗りつぶしだけで 37ms。
 // 56px のアイコン 1 つを写すのに 5ms）。内蔵 RAM に全画面（150KB）は置けないので、内蔵 RAM の帯（320×80・51KB）を 1 本だけ持ち、
@@ -572,6 +590,13 @@ String tf(const char *fmt, ...) {   // 文言の表（strings.h）の %s・%d �
   vsnprintf(b, sizeof(b), fmt, ap);
   va_end(ap);
   return String(b);
+}
+
+String fmtDur(uint32_t sec) {   // 「約 N 分」「約 H 時間 M 分」の数の部分（文は strings.h）
+  if (sec < 60) return tx::kDurLess;
+  uint32_t m = (sec + 30) / 60;
+  if (m < 60) return tf(tx::kDurMinFmt, (int)m);
+  return tf(tx::kDurHourFmt, (int)(m / 60), (int)(m % 60));
 }
 
 // 決定の手応え（StopWatch）。短く 1 回。待たせる処理（Wi-Fi・再起動）の前に必ず止めて戻る
@@ -715,18 +740,18 @@ void renderBar() {
 }
 
 // 長い処理の途中経過（描画だけ。入力は受けない）
-void showProgress(const String &title, const String &line, float frac = -1) {
+void showProgress(const String &title, const String &line, float frac = -1, const String &hint = "") {
   cpuFast();
   if (strip) {   // 帯ごとに描く方式: 同じ題・同じ行で割合だけ進んだときは、棒と数字の範囲だけ
     static String lastTitle, lastLine;
     static float last = -1;
     bool same = !B.round && draw::shown() == draw::kShownProgress && lastTitle == title && lastLine == line && frac >= 0 && last >= 0 && frac >= last;
     lastTitle = title; lastLine = line; last = frac;
-    auto fn = [&] { draw::progress(cv, B, S(title), S(line), frac); };
+    auto fn = [&] { draw::progress(cv, B, S(title), S(line), frac, S(hint)); };
     if (same) paint(0, 128, B.w, 68, fn);
     else paint(0, 0, B.w, B.h, fn);
   } else {
-    pushDirty(draw::progress(cv, B, S(title), S(line), frac));
+    pushDirty(draw::progress(cv, B, S(title), S(line), frac, S(hint)));
   }
   cpuSlow();   // この後は長い処理（Wi-Fi・書き込み）。80MHz で進める
 }
@@ -755,6 +780,23 @@ String stateText(const Row &r, uint16_t &col) {
   col = C_OK;
   return tf(r.sd ? tx::kStInstalledSdFmt : tx::kStInstalledFmt, r.ver.c_str());
 }
+// 素材の更新ありの印（台帳 sa_<id> の値 = 目録の合計バイト）。ホームの描画が NVS を読まないよう、1 度読んだら RAM に持つ
+#if defined(BOARD_CORES3)
+std::map<String, uint64_t> syncAvailCache;
+uint64_t syncAvailOf(const String &id) {
+  auto it = syncAvailCache.find(id);
+  if (it != syncAvailCache.end()) return it->second;
+  uint64_t v = sdsyncrun::availBytes(id);
+  syncAvailCache[id] = v;
+  return v;
+}
+void syncAvailSet(const String &id, uint64_t bytes) {
+  syncAvailCache[id] = bytes;
+  sdsyncrun::setAvail(id, bytes);
+}
+#else
+uint64_t syncAvailOf(const String &) { return 0; }
+#endif
 // アプリ 1 つのアイコン（絵は SD の app.json → 目録 の順。無ければ色と頭文字）
 draw::Tile tileOf(const Row &r) {
   draw::Tile t;
@@ -771,6 +813,7 @@ draw::Tile tileOf(const Row &r) {
   if (r.act >= 0 && (r.update || r.sdUpd)) t.badges |= icon::kUpdate;
   if (r.act < 0) t.badges |= icon::kNotInstalled;
   if (r.sd) t.badges |= icon::kSd;
+  if (board::kHasSd && syncAvailOf(r.id) > 0) t.badges |= icon::kSync;
   if (r.act >= 0 && !failed && ls >= 0 && slots[ls].id == r.id) t.badges |= icon::kLast;
   return t;
 }
@@ -873,8 +916,39 @@ View buildView() {
       String why = !r->cat ? tx::kWhyNoCatalog : (r->blocked ? tx::kWhyBlocked : (!cfg.ready() ? tx::kWhyNotReady : (!r->update ? tx::kWhyLatest : "")));
       v.items.push_back(mk(r->act >= 0 ? tx::kUpdate : tx::kInstall, B_INSTALL, C_BTN, canInstall, canInstall ? String("") : why));
       if (r->other >= 0) v.items.push_back(mk(tf(tx::kBootOtherFmt, slots[r->other].ver.c_str()), B_PREV, failedBoot ? C_DANGER : C_BTN));
+      if (board::kHasSd) {   // 素材（SD）の更新。手で行う入口（インストール・起動のときも自動で聞く）
+        uint64_t av = syncAvailOf(r->id);
+        v.items.push_back(mk(tx::kSyncItem, B_SYNC, C_BTN, cfg.ready(), !cfg.ready() ? String(tx::kWhyNotReady) : (av ? tf(tx::kSyncAvailFmt, fmtSize(av).c_str()) : String(tx::kSyncItemSub)),
+                             av ? C_WARN : C_DIM));
+      }
       v.items.push_back(mk(tx::kDelete, B_DEL, C_BTN, r->act >= 0 || r->other >= 0));
       v.pin = mk(tx::kBack, B_BACK);
+      break;
+    }
+    case Screen::ConfirmSync: {
+      v.firstSlot = 1;
+      v.initFocus = 0;
+      uint32_t eta = sdsync::estimateSec(sy.mode == SyncMode::Manual ? sy.w.files : sy.files, sy.mode == SyncMode::Manual ? sy.w.bytes : sy.dataBytes);
+      String etaL = tf(tx::kSyncEtaFmt, fmtDur(eta).c_str());
+      if (sy.mode == SyncMode::Manual) {
+        v.title = tx::kSyncTitle;
+        v.body = {S(sy.name), S(tf(tx::kSyncBodyFmt, (int)sy.w.files, fmtSize(sy.w.bytes).c_str())), S(etaL)};
+        v.items.push_back(mk(tx::kCancel, B_BACK));
+        v.items.push_back(mk(tx::kSyncGo, C_SYNCGO, C_GO));
+      } else if (sy.mode == SyncMode::Install) {
+        v.title = tx::kSyncInstTitle;
+        v.body = {S(sy.name), S(tf(tx::kSyncInstBodyFmt, fmtSize(sy.appSize).c_str(), fmtSize(sy.dataBytes).c_str())), S(etaL)};
+        v.items.push_back(mk(tx::kCancel, B_BACK));
+        v.items.push_back(mk(tx::kSyncInstGo, C_SYNCGO, C_GO));
+      } else {
+        v.title = tx::kSyncLaunchTitle;
+        v.titleCol = C_WARN;
+        v.body = {S(sy.name), S(tf(tx::kSyncLaunchBodyFmt, fmtSize(sy.dataBytes).c_str())), S(etaL)};
+        v.items.push_back(mk(tx::kSyncLaunchGo, C_SYNCGO, C_GO));
+        v.items.push_back(mk(tx::kSyncLaunchSkip, C_SYNCSKIP, C_BTN));
+        v.pin = mk(tx::kBack, B_BACK);
+      }
+      if (sy.mode != SyncMode::Launch) v.pin = mk(tx::kCancel, B_BACK);
       break;
     }
     case Screen::Confirm: {
@@ -1122,6 +1196,11 @@ bool refreshCatalog() {
   }
   catalogLoaded = true;
   checkLauncher();   // 同じ接続でランチャーの配信も見る（新しい版があればホームのメニューに印）
+  if (board::kHasSd) {   // 素材（SD）の更新ありの印も、同じ接続で見る
+    std::vector<String> ids;
+    for (auto &a2 : catalog) ids.push_back(a2.id);
+    syncCheckIds(ids);
+  }
   String how;
   uint32_t sn = ledger::getU("sn");
   if (!clockKnown() || (clockKnown() && time(nullptr) - (time_t)sn > 86400)) syncTime(how);   // 時刻は 1 日 1 回まで
@@ -1293,6 +1372,201 @@ void runInstall(const InstallReq &q) {
   }
 }
 
+// ------------------------------------------------------------ 素材の更新（SD・CoreS3。design.md 20 章）
+// 方針（2026-12-08 利用者の決定）: StopWatch は SD が無いので、アプリが HTTP で少しずつ読む。CoreS3 は ControlDeck の素材を SD へ全部取り込む。
+// 入口は 3 つ: 手で「素材を更新」（詳細）・目録からインストール／アップデートするとき（続けて取り込む）・起動の前（更新ありのとき確認）。
+InstallReq syInstall;   // Install のとき、取り込みの後に入れるアプリ
+#if defined(BOARD_CORES3)
+uint32_t syncT0 = 0, syncDraw = 0, syncSer = 0;
+void syncBegin() { syncT0 = millis(); syncDraw = 0; syncSer = 0; cpuFast(); cpuHold = true; }
+void syncEnd() { cpuHold = false; }
+// 進み具合の画面（0.5 秒ごと）と、USB シリアルの PROGRESS 行（2 秒ごと）。画面にタッチすると中止
+bool syncCb(const sdsyncrun::Progress &p, void *) {
+  M5.update();
+  uint32_t now = millis();
+  if (now - syncT0 > 1500 && M5.Touch.getCount() > 0) return false;   // 押したまま始まった操作では中止しない
+  if (now - syncDraw >= 500) {
+    syncDraw = now;
+    const char *title = tx::kPgSyncFetch;
+    String line, hint = tx::kPgSyncTouch;
+    float frac = -1;
+    switch (p.phase) {
+      case 0: title = tx::kPgSyncIndex; line = tf(tx::kPgSyncRowsFmt, (int)p.fileDone); break;
+      case 1: title = tx::kPgSyncCheck; line = tf(tx::kPgSyncCountFmt, (int)p.fileDone, (int)p.files); frac = p.files ? (float)p.fileDone / p.files : -1; break;
+      case 3: title = tx::kPgSyncDelete; line = tf(tx::kPgSyncRowsFmt, (int)p.fileDone); break;
+      case 4: title = tx::kPgSyncWait; line = tf(tx::kPgSyncWaitFmt, (int)p.waitSec); break;
+      default: {
+        frac = p.bytes ? (float)((double)p.bytesDone / (double)p.bytes) : (p.files ? (float)p.fileDone / p.files : -1);
+        String rate = p.bps >= 1048576 ? String(p.bps / 1048576.0, 1) + "MB" : String(p.bps / 1024) + "KB";
+        line = tf(tx::kPgSyncCountFmt, (int)p.fileDone, (int)p.files);
+        if (p.failed) line += tf(tx::kPgSyncFailedFmt, (int)p.failed);
+        line += tf(tx::kPgSyncEtaFmt, fmtDur(p.etaSec).c_str());
+        hint = tf(tx::kPgSyncHintRateFmt, rate.c_str());
+      }
+    }
+    showProgress(title, line, frac, hint);
+  }
+  if (now - syncSer >= 2000) {
+    syncSer = now;
+    Serial.printf("PROGRESS phase=%d files=%u/%u bytes=%llu/%llu failed=%u bps=%u eta=%u\n", p.phase, (unsigned)p.fileDone, (unsigned)p.files, (unsigned long long)p.bytesDone,
+                  (unsigned long long)p.bytes, (unsigned)p.failed, (unsigned)p.bps, (unsigned)p.etaSec);
+  }
+  return true;
+}
+
+enum class SyncPlan { Fail, Latest, Ready };
+// 目録を受け取って差分を決める。Ready のとき sy.w に作業が入る（取る大きさ・件数）。Fail は知らせ（notice）か結果の画面を出してある
+SyncPlan syncPlan(const String &id, bool keepWifi) {
+  if (!sdstore::begin()) { setNotice(tx::kNtSdNotFound, true); return SyncPlan::Fail; }
+  if (!connectWifi()) return SyncPlan::Fail;
+  syncBegin();
+  showProgress(tx::kPgSyncIndex, "", -1, tx::kPgSyncTouch);
+  sdsyncrun::PlanResult pr = sdsyncrun::plan(cfg, id, sdsyncrun::knownRev(id), syncCb, nullptr);
+  syncEnd();
+  if (!keepWifi || pr.st != sdsyncrun::PlanState::Work) ctl::wifiOff();
+  switch (pr.st) {
+    case sdsyncrun::PlanState::NoIndex: syncAvailSet(id, 0); setNotice(tx::kNtSyncNone); return SyncPlan::Fail;
+    case sdsyncrun::PlanState::Unchanged:
+      if (pr.w.rev.length()) sdsyncrun::setKnownRev(id, pr.w.rev.c_str());   // 差分が無かった（SD はもう同じ）: 記録だけ更新した
+      syncAvailSet(id, 0);
+      setNotice(tx::kNtSyncLatest);
+      return SyncPlan::Latest;
+    case sdsyncrun::PlanState::Cancelled: setNotice(tx::kNtSyncCancelled); return SyncPlan::Fail;
+    case sdsyncrun::PlanState::Error:
+      logErr("sync plan: " + pr.err);
+      setNotice(tf(tx::kNtSyncFailFmt, pr.err.c_str()), true);
+      return SyncPlan::Fail;
+    case sdsyncrun::PlanState::Work: {
+      uint64_t fr = 0;
+      if (!sdsyncrun::hasSpace(pr.w, fr)) {
+        ctl::wifiOff();
+        uint64_t need = pr.w.bytes + sdsync::kSpaceMargin;
+        setResult(false, tx::kResSyncNoSpace, tf(tx::kResSyncNoSpaceFmt, fmtSize(need > fr + pr.w.delBytes ? need - fr - pr.w.delBytes : 0).c_str()));
+        pendingBoot = -1;
+        go(Screen::Result);
+        return SyncPlan::Fail;
+      }
+      sy.w = pr.w;
+      return SyncPlan::Ready;
+    }
+  }
+  return SyncPlan::Fail;
+}
+
+// 計画した作業を行う。取り込みが済んだら true。止まった・失敗したときは結果の画面を出して false。showDone = 済んだときも結果の画面を出す
+bool syncExecute(const String &id, bool showDone) {
+  if (!connectWifi()) {
+    setResult(false, tx::kResSyncFail, noticeErr.length() ? noticeErr : String(tx::kNtWifiFail));
+    pendingBoot = -1;
+    go(Screen::Result);
+    return false;
+  }
+  syncBegin();
+  showProgress(tx::kPgSyncFetch, "", -1, tx::kPgSyncTouch);
+  uint32_t t0 = millis();
+  sdsyncrun::RunResult rr = sdsyncrun::execute(cfg, id, sy.w, syncCb, nullptr);
+  syncEnd();
+  ctl::wifiOff();
+  const char *stName[] = {"done", "cancelled", "interrupted", "partial", "error"};
+  String sum = id + "|" + stName[(int)rr.st] + "|" + (unsigned)rr.done + "|" + (unsigned)rr.failed + "|" + (unsigned long)rr.bytes + "|" + (unsigned)((millis() - t0) / 1000);
+  ledger::put("sylast", sum);
+  Serial.printf("[sync] %s\n", sum.c_str());
+  pendingBoot = -1;
+  switch (rr.st) {
+    case sdsyncrun::RunState::Done:
+      sdsyncrun::setKnownRev(id, sy.w.rev.c_str());
+      syncAvailSet(id, 0);
+      if (showDone) { setResult(true, tx::kResSyncOk, tf(tx::kResSyncOkFmt, (int)rr.done, fmtSize(rr.bytes).c_str())); go(Screen::Result); }
+      return true;
+    case sdsyncrun::RunState::Cancelled: setResult(false, tx::kResSyncCancel, tx::kResSyncResume); break;
+    case sdsyncrun::RunState::Interrupted: setResult(false, tx::kResSyncWifi, tx::kResSyncResume); break;
+    case sdsyncrun::RunState::Partial: setResult(false, tx::kResSyncPartial, tf(tx::kResSyncPartialFmt, (int)rr.failed)); break;
+    default: setResult(false, tx::kResSyncFail, rr.err); break;
+  }
+  go(Screen::Result);
+  return false;
+}
+
+void syncManual(const String &id) {
+  Row *r = findRow(id);
+  sy = SyncCtx();
+  sy.mode = SyncMode::Manual;
+  sy.id = id;
+  sy.name = r ? r->name : id;
+  if (syncPlan(id, false) == SyncPlan::Ready) go(Screen::ConfirmSync);
+  else if (screen != Screen::Result) redraw();
+}
+// 確認の画面の「更新する」。Install: 取り込んでからアプリを入れる（アプリの導入は区画表を書いて再起動することがあるので、素材を先に）
+void syncGo() {
+  String id = sy.id;
+  if (sy.mode == SyncMode::Manual) { syncExecute(id, true); return; }
+  SyncPlan p = syncPlan(id, true);
+  if (p == SyncPlan::Ready) {
+    if (!syncExecute(id, false)) return;
+    p = SyncPlan::Latest;
+  } else if (p == SyncPlan::Fail && screen == Screen::Result) {
+    return;
+  }
+  if (sy.mode == SyncMode::Install) {
+    if (p == SyncPlan::Fail) { ctl::wifiOff(); setNotice(noticeErr.length() ? noticeErr : notice, noticeErr.length() > 0); }   // 目録が取れなくても、アプリは入れる
+    InstallReq q = syInstall;
+    runInstall(q);
+  } else {   // Launch: 取れない・無いときも、そのまま起動する
+    ctl::wifiOff();
+    launchSlot(sy.slot, false);
+  }
+}
+// 起動の前: 更新ありの印があるときだけ確認する（Wi-Fi は使わない）。出したら true
+bool syncLaunchPrompt(int slot) {
+  if (!board::kHasSd || !cfg.ready() || slot < 0 || slot >= (int)slots.size() || !slots[slot].valid) return false;
+  uint64_t b = syncAvailOf(slots[slot].id);
+  if (b == 0) return false;
+  sy = SyncCtx();
+  sy.mode = SyncMode::Launch;
+  sy.id = slots[slot].id;
+  sy.name = nameOfId(sy.id);
+  sy.dataBytes = b;
+  sy.slot = slot;
+  sy.files = 0;
+  go(Screen::ConfirmSync);
+  return true;
+}
+// Wi-Fi がつながっているとき: 各アプリの目録の rev を見て、更新ありの印を付け直す（目録が取れないアプリは今の印のまま）
+void syncCheckIds(const std::vector<String> &ids) {
+  if (!cfg.ready() || !sdstore::begin()) return;
+  for (auto &id : ids) {
+    if (!sdsync::validId(id.c_str())) continue;
+    sdsyncrun::CheckResult ck = sdsyncrun::checkIndex(cfg, id, sdsyncrun::knownRev(id));
+    if (ck.st == sdsyncrun::CheckState::Changed) syncAvailSet(id, ck.hdr.bytes ? ck.hdr.bytes : 1);
+    else if (ck.st == sdsyncrun::CheckState::Same || ck.st == sdsyncrun::CheckState::None) syncAvailSet(id, 0);
+  }
+}
+// 目録からのインストール・アップデートの前。素材（data-index）があれば、確認の画面（アプリ + 素材の大きさ・見込みの時間）を出す。出したら true
+bool syncInstallPrompt(const InstallReq &q) {
+  if (!cfg.ready() || !sdstore::begin() || !sdsync::validId(q.id.c_str())) return false;
+  if (!connectWifi()) return false;   // 取れないときは、いつもどおりアプリだけ入れる（入れる処理が自分でつなぎ直す）
+  sdsyncrun::CheckResult ck = sdsyncrun::checkIndex(cfg, q.id, sdsyncrun::knownRev(q.id));
+  ctl::wifiOff();
+  if (ck.st != sdsyncrun::CheckState::Changed) { if (ck.st == sdsyncrun::CheckState::Same) syncAvailSet(q.id, 0); return false; }
+  sy = SyncCtx();
+  sy.mode = SyncMode::Install;
+  sy.id = q.id;
+  sy.name = q.name;
+  sy.dataBytes = ck.hdr.bytes;
+  sy.files = ck.hdr.count;
+  sy.appSize = (uint32_t)q.size;
+  syInstall = q;
+  go(Screen::ConfirmSync);
+  return true;
+}
+#else
+void syncManual(const String &) {}
+void syncGo() {}
+bool syncLaunchPrompt(int) { return false; }
+bool syncInstallPrompt(const InstallReq &) { return false; }
+void syncCheckIds(const std::vector<String> &) {}
+#endif
+
 void installApp(const String &id) {
   const ctl::App *a = findCat(id);
   if (!a) { setNotice(tx::kNtNoCatalog, true); return; }
@@ -1303,6 +1577,7 @@ void installApp(const String &id) {
     setNotice(tx::kNtBlocked, true);
     return;
   }
+  if (syncInstallPrompt(q)) return;   // CoreS3: 素材があれば、先に確認の画面（アプリ + 素材）
   runInstall(q);
 }
 
@@ -1739,6 +2014,7 @@ void doBack() {
     case Screen::Confirm: go(Screen::Detail); break;
     case Screen::ConfirmBoot: bootTarget = -1; go(Screen::Detail); break;
     case Screen::ConfirmSelf: go(Screen::Menu); break;
+    case Screen::ConfirmSync: ctl::wifiOff(); go(Screen::Detail); break;
     case Screen::Result: pendingBoot = -1; go(Screen::Home); break;
     case Screen::Setup: go(Screen::Menu); break;
   }
@@ -1763,6 +2039,9 @@ void dispatch(int id) {
       break;
     case B_PREV: if (r && r->other >= 0) launchSlot(r->other); break;
     case B_SDBOOT: sdBoot(detailId); break;
+    case B_SYNC: syncManual(detailId); break;
+    case C_SYNCGO: syncGo(); break;
+    case C_SYNCSKIP: ctl::wifiOff(); launchSlot(sy.slot, false); break;
     case C_BOOTGO:
       if (bootTarget >= 0 && bootTarget < (int)slots.size()) {
         ledger::put(confirmKey(slots[bootTarget].off).c_str(), "1");   // この区画では、もう聞かない
@@ -1919,6 +2198,7 @@ void serialHelp() {
   Serial.println("commands: ver | slots | pt | ledger | wifi | sd | diag | perf | erase <ota_N の N> | prov {json} | prov test | help");
   Serial.println("selfupdate status | check | set <url> <size> <sha256> <version> | run [--force] [--stop-after download|trial|half|copied|clean]");
 #if defined(BOARD_CORES3)
+  Serial.println("sdsync <id> [--dry] | sdsync status   (素材の差分更新。--dry は差分の件数と大きさだけ)");
   Serial.println("sd files: caps | ls [-r] <dir> | put <path> <size> <crc32> | get <path> | sha <path> | rm <path> | mkdir <path> | install <id> | boot <id>");
 #endif
 }
@@ -2170,6 +2450,42 @@ void serialCommand(String line) {
     scanSlots();
     Serial.printf("erased ota_%d (image invalidated; its space counts as free and is reused by the next install)\n", i);
 #if defined(BOARD_CORES3)
+  } else if (line == "sdsync status" || line == "sdsync") {
+    Serial.printf("sdsync last=%s\n", ledger::get("sylast").c_str());
+    buildRows();
+    for (auto &r : rows) {
+      uint64_t av = syncAvailOf(r.id);
+      Serial.printf("sdsync app=%s rev=%s avail=%llu\n", r.id.c_str(), sdsyncrun::knownRev(r.id).c_str(), (unsigned long long)av);
+    }
+    Serial.println("END");
+  } else if (line.startsWith("sdsync ")) {
+    String arg = line.substring(7);
+    bool dry = arg.indexOf("--dry") >= 0;
+    arg.replace("--dry", "");
+    arg.trim();
+    if (!sdsync::validId(arg.c_str())) { Serial.println("ERR id"); return; }
+    if (!cfg.ready()) { Serial.println("ERR not paired"); return; }
+    sy = SyncCtx();
+    sy.mode = SyncMode::Manual;
+    sy.id = arg;
+    sy.name = arg;
+    Serial.println("RUNNING");
+    Serial.flush();
+    SyncPlan p = syncPlan(arg, !dry);
+    if (p == SyncPlan::Latest) { Serial.println("OK latest"); redraw(); return; }
+    if (p != SyncPlan::Ready) {
+      Serial.println("ERR " + (noticeErr.length() ? noticeErr : (notice.length() ? notice : resultLine)));
+      if (screen == Screen::Result) go(Screen::Home);
+      redraw();
+      return;
+    }
+    Serial.printf("PLAN files=%u bytes=%llu body=%u dels=%u delbytes=%llu eta=%u\n", (unsigned)sy.w.files, (unsigned long long)sy.w.bytes, (unsigned)sy.w.body, (unsigned)sy.w.dels,
+                  (unsigned long long)sy.w.delBytes, (unsigned)sdsync::estimateSec(sy.w.files, sy.w.bytes));
+    if (dry) { Serial.println("OK dry"); redraw(); return; }
+    bool ok = syncExecute(arg, false);
+    String last = ledger::get("sylast");
+    Serial.println((ok ? "OK " : "ERR ") + last);
+    go(Screen::Home);
   } else if (line.startsWith("install ") || line.startsWith("boot ")) {
     bool inst = line.startsWith("install ");
     String id = line.substring(inst ? 8 : 5);
@@ -2344,6 +2660,11 @@ void setup() {
     String how;
     if (connectWifi()) {
       syncTime(how);
+      if (board::kHasSd) {   // 素材の更新ありの印も、同じ接続で（目録が取れなければ何もしない）
+        std::vector<String> ids;
+        for (auto &sl : slots) if (sl.valid && sl.known) ids.push_back(sl.id);
+        syncCheckIds(ids);
+      }
       ctl::wifiOff();
     }
     notice = "";
