@@ -497,6 +497,13 @@ inline RunResult execute(const Cfg &cfg, const String &idS, const Work &w, Cb cb
     tk.pg.path = row.path.c_str();
     Fetch fr = Fetch::Retry;
     int attempts = 0;
+    {   // 作業の一覧を作った後に SD の中身が変わることがある（続きの前に PC で書いた等）。もう同じなら取らない（2026-12-09）
+      uint64_t b0 = tk.pg.bytesDone;
+      if (sdSame(joinRoot(root, row.path), row, tk)) { fr = Fetch::Ok; tk.pg.bytesDone = b0 + row.size; }
+      else tk.pg.bytesDone = b0;
+      if (tk.cancelled) fr = Fetch::Cancelled;
+    }
+    if (fr == Fetch::Retry)
     while (true) {
       if (WiFi.status() != WL_CONNECTED) { fr = Fetch::WifiLost; break; }
       int ra = 0;
