@@ -60,8 +60,9 @@ void wifiOff() {
   WiFi.mode(WIFI_OFF);
 }
 
-int fetchApps(const Cfg &c, std::vector<App> &out, String &error) {
+int fetchApps(const Cfg &c, std::vector<App> &out, String &error, CatalogInfo *info) {
   out.clear();
+  if (info) *info = CatalogInfo();
   HTTPClient http;
   if (!beginHttp(http, withBoard(api(c, "/apps")))) {
     error = "アドレスが正しくありません";
@@ -80,6 +81,12 @@ int fetchApps(const Cfg &c, std::vector<App> &out, String &error) {
   if (deserializeJson(doc, resp) || !doc["apps"].is<JsonArray>()) {
     error = "アプリ一覧を読み取れません";
     return -1;
+  }
+  if (info) {
+    info->updating = doc["updating"] | false;
+    info->retryAfter = doc["retry_after"] | 0;
+    info->updateId = String((const char *)(doc["update"]["id"] | ""));
+    info->updateVersion = String((const char *)(doc["update"]["version"] | ""));
   }
   for (JsonObject o : doc["apps"].as<JsonArray>()) {
     if (!boardq::forBoard(o["board"] | "", boardq::kBoard)) continue;   // 別の機種の版は入れない（board なしは StopWatch 用）

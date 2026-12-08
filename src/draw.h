@@ -415,7 +415,7 @@ inline void tileFast(Canvas &cv, int cx, int cy, int size, const Tile &t, bool r
 }
 
 // 今スプライトに載っている画面（部分だけ描き直してよいかの判断に使う。別の画面が載っていたら全部描く）
-enum Shown { kShownNone, kShownList, kShownClock, kShownCarousel, kShownGrid, kShownProgress, kShownSplash };
+enum Shown { kShownNone, kShownList, kShownClock, kShownCarousel, kShownGrid, kShownProgress, kShownSplash, kShownWait };
 inline Shown &shown() {
   static Shown s = kShownNone;
   return s;
@@ -913,6 +913,38 @@ inline Dirty progress(Canvas &cv, const ui::Board &B, const std::string &title, 
   if (w >= 14) cv.fillRoundRect(24, 132, w, 14, 7, kAccent);
   snprintf(b, sizeof(b), "%d%%", (int)(f * 100));
   text(cv, f24(), kFg, b, CX, 178);
+  return d;
+}
+
+// ---- 目録の更新待ち（ControlDeck が GitHub から取り込んでいる間）。title・sub は変わらず、elapsed の行（経過）だけが毎秒変わる。
+// partial = true なら経過の行だけを描き直す（CoreS3 は毎回の全画面を描かない。AGENTS.md の perf の決まり）。描き直した範囲を返す
+inline ui::Rect waitElapsedRect(const ui::Board &B) {
+  return B.round ? ui::Rect{B.w / 2 - 120, 240, 240, 40} : ui::Rect{10, 116, B.w - 20, 24};
+}
+inline Dirty catalogWait(Canvas &cv, const ui::Board &B, const std::string &title, const std::string &sub, const std::string &elapsed, const std::string &hint, bool partial) {
+  const int W = B.w, CX = B.w / 2, R = B.w / 2;
+  Dirty d;
+  bool part = partial && shown() == kShownWait;
+  shown() = kShownWait;
+  if (!part) {
+    cv.fillScreen(kBg);
+    if (B.round) {
+      ring(cv, CX, R, R - 18, R - 6, 0, 360, kCard);
+      text(cv, f28(), kFg, fit(cv, title, 330), CX, 140);
+      text(cv, f20(), kDim, fit(cv, sub, 390), CX, 200);
+      text(cv, f16(), kFaint, fit(cv, hint, 330), CX, 330);
+    } else {
+      text(cv, f24(), kFg, fit(cv, title, W - 20), CX, 56);
+      text(cv, f16(), kDim, fit(cv, sub, W - 20), CX, 92);
+      text(cv, f16(), kFaint, fit(cv, hint, W - 20), CX, 200);
+    }
+  }
+  const ui::Rect er = waitElapsedRect(B);
+  const int ex = er.x, ey = er.y, ew = er.w, eh = er.h;
+  cv.fillRect(ex, ey, ew, eh, kBg);
+  text(cv, B.round ? f20() : f16(), kFg, fit(cv, elapsed, ew), CX, ey + eh / 2);
+  d.full = !part;
+  d.add(ex, ey, ew, eh);
   return d;
 }
 

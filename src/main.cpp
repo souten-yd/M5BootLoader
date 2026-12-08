@@ -19,6 +19,7 @@
 #include "applru.h"
 #include "board.h"
 #include "ctl.h"
+#include "catwait.h"
 #include "draw.h"
 #include "icon.h"
 #include "image.h"
@@ -1107,12 +1108,77 @@ bool checkLauncher() {
 }
 void selfUpdateRun(bool force, selfupd::Stop stop);
 
+
+// 目録の更新待ちの画面。経過の行だけ描き直す（partial。最初の 1 コマは全部）
+void showCatalogWait(const String &sub, int elapsedSec, bool partial) {
+  cpuFast();
+  std::string hint = board::kHasButtons ? tx::kPgCatCancelKeys : tx::kPgCatCancelTouch;
+  std::string el = S(tf(tx::kPgCatElapsedFmt, elapsedSec));
+  auto fn = [&](bool p) { return draw::catalogWait(cv, B, tx::kPgCatUpdating, S(sub), el, hint, p); };
+  if (strip) {
+    if (partial) { ui::Rect r = draw::waitElapsedRect(B); paint(r.x, r.y, r.w, r.h, [&] { fn(false); }); }
+    else paint(0, 0, B.w, B.h, [&] { fn(false); });
+  } else {
+    pushDirty(fn(partial));
+  }
+  cpuSlow();
+}
+bool waitCancelled() {
+  M5.update();
+  return (board::kHasButtons && (M5.BtnA.wasPressed() || M5.BtnB.wasPressed())) || M5.Touch.getDetail().wasPressed();
+}
+// ControlDeck が目録の更新中（GitHub から取り込み中）と返したとき、終わるまで待って更新後の目録を catalog へ入れる。
+// retry_after 秒ごと（2〜10 秒）に取り直す・最大 120 秒・タッチかボタンでやめる・通信の失敗で終える（今の目録を残す）。Wi-Fi はつないだまま。
+// 返り値: 出す知らせ（空なら通常の知らせ）。判断は src/catwait.h
+String waitCatalogUpdate(ctl::CatalogInfo info) {
+  String sub = tx::kPgCatUpdatingGeneric;
+  auto setSub = [&] {
+    if (info.updateId.isEmpty()) return;
+    String nm = nameOfId(info.updateId);
+    sub = tf(tx::kPgCatUpdatingFmt, (nm.isEmpty() ? info.updateId : nm).c_str(), info.updateVersion.c_str());
+  };
+  setSub();
+  uint32_t t0 = millis();
+  int shownSec = 0;
+  showCatalogWait(sub, 0, false);
+  waitCancelled();   // 直前の押しを捨てる
+  for (;;) {
+    uint32_t until = millis() + catwait::intervalSec(info.retryAfter) * 1000UL;
+    while ((int32_t)(millis() - until) < 0) {   // 間隔を待つ。経過の行は秒が変わったときだけ描く
+      if (waitCancelled()) return String();
+      int sec = (millis() - t0) / 1000;
+      if (sec != shownSec) { shownSec = sec; showCatalogWait(sub, sec, true); }
+      delay(50);
+    }
+    std::vector<ctl::App> fresh;
+    ctl::CatalogInfo ni;
+    String err;
+    int n = ctl::fetchApps(cfg, fresh, err, &ni);
+    uint32_t el = millis() - t0;
+    switch (catwait::next(n >= 0, ni.updating, el, false)) {
+      case catwait::Next::Show: catalog = fresh; return String();
+      case catwait::Next::Failed: logErr("catalog wait: " + err); return tx::kNtCatalogWaitFail;
+      case catwait::Next::GiveUp: return tx::kNtCatalogWaitTimeout;
+      default: break;
+    }
+    catalog = fresh;   // まだ更新中。取れた目録は今ある物（更新前）なので、やめても出せるよう持っておく
+    info = ni;
+    setSub();
+  }
+}
+
 bool refreshCatalog() {
   if (!cfg.ready()) { setNotice(tx::kNtNeedSetup, true); return false; }
   if (!connectWifi()) return false;
   showProgress(tx::kPgCatalog, cfg.url);
   String err;
-  int n = ctl::fetchApps(cfg, catalog, err);
+  ctl::CatalogInfo info;
+  int n = ctl::fetchApps(cfg, catalog, err, &info);
+  String waitNote;
+  if (n >= 0 && info.updating) {
+    waitNote = waitCatalogUpdate(info);
+    n = (int)catalog.size();
+  }
   if (n < 0) {
     setNotice(tf(tx::kNtCatalogFailFmt, err.c_str()), true);
     logErr("catalog: " + err);
@@ -1127,7 +1193,8 @@ bool refreshCatalog() {
   if (!clockKnown() || (clockKnown() && time(nullptr) - (time_t)sn > 86400)) syncTime(how);   // 時刻は 1 日 1 回まで
   sendDiag();   // 状態の更新のついで（同じ接続）
   ctl::wifiOff();
-  setNotice(selfNewer() ? tf(tx::kNtSelfAvailFmt, selfOffer.version.c_str()) : tf(tx::kNtCatalogFmt, n));
+  if (waitNote.length()) setNotice(waitNote, true);
+  else setNotice(selfNewer() ? tf(tx::kNtSelfAvailFmt, selfOffer.version.c_str()) : tf(tx::kNtCatalogFmt, n));
   return true;
 }
 

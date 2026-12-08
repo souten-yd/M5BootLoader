@@ -23,7 +23,13 @@ bool wifiConnect(const Cfg &c, uint32_t timeoutMs);   // つないで待つ（ST
 void wifiOff();
 // 目録。GET /companion/device/apps?board=<機種> → {apps:[{id,name,board,version,size,sha256,min_launcher,url,icon?,color?}]}。失敗は -1
 // 自分の機種と違う項目（board なしは StopWatch 用）は捨てる
-int fetchApps(const Cfg &c, std::vector<App> &out, String &error);
+// info を渡すと、目録の更新中の印も受け取る（ControlDeck が GitHub から取り込み中: updating・retry_after・update。古い ControlDeck は返さない＝updating なし）
+struct CatalogInfo {
+  bool updating = false;
+  int retryAfter = 0;      // 秒。無ければ 0
+  String updateId, updateVersion;   // 取り込み中のアプリ（任意）
+};
+int fetchApps(const Cfg &c, std::vector<App> &out, String &error, CatalogInfo *info = nullptr);
 // 時刻と時差（GET /device/status の now・utc_offset_min）
 bool fetchTime(const Cfg &c, uint32_t &now, int &tzMin, String &error);
 bool postDiag(const Cfg &c, const String &json);
