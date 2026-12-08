@@ -29,6 +29,15 @@ bool fetchTime(const Cfg &c, uint32_t &now, int &tzMin, String &error);
 bool postDiag(const Cfg &c, const String &json);
 // アプリの bin の住所（目録の url は /api/v1 からの相対・絶対のどちらも受ける）。?board=<機種> を付ける
 String binUrl(const Cfg &c, const App &a);
+// ランチャー自身の配信（自己更新・design.md 19 章）。GET /companion/device/launcher?board=<機種>
+//   → {"version","size","sha256","url","board"?}。無ければ 404（返り値 0）。ある 1・失敗 -1
+struct LauncherOffer {
+  String version, sha256, url, board;
+  size_t size = 0;
+};
+int fetchLauncher(const Cfg &c, LauncherOffer &out, String &error);
+// 配信の url（/api/v1 からの相対・絶対のどちらも受ける）。?board=<機種> を付ける
+String launcherBinUrl(const Cfg &c, const LauncherOffer &o);
 // "0.4.5" 同士の比較（a が新しければ正）
 int cmpVer(const String &a, const String &b);
 }  // namespace ctl

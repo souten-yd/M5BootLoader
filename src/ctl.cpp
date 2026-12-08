@@ -137,13 +137,53 @@ bool postDiag(const Cfg &c, const String &json) {
   return code == 202;
 }
 
-String binUrl(const Cfg &c, const App &a) {
-  const String &u = a.url;
+namespace {
+// 目録の url を絶対の住所にする（無ければ fallback の口）
+String resolveUrl(const Cfg &c, const String &u, const String &fallbackPath) {
   if (u.startsWith("http://") || u.startsWith("https://")) return withBoard(u);
   if (u.startsWith("/api/")) return withBoard(c.url + u);
   if (u.startsWith("/companion/")) return withBoard(c.url + "/api/v1" + u);
   if (u.startsWith("/")) return withBoard(c.url + u);
-  return withBoard(api(c, "/apps/" + a.id + "/bin"));
+  return withBoard(api(c, fallbackPath));
+}
+}  // namespace
+
+String binUrl(const Cfg &c, const App &a) { return resolveUrl(c, a.url, "/apps/" + a.id + "/bin"); }
+String launcherBinUrl(const Cfg &c, const LauncherOffer &o) { return resolveUrl(c, o.url, "/launcher/firmware"); }
+
+int fetchLauncher(const Cfg &c, LauncherOffer &out, String &error) {
+  out = LauncherOffer();
+  HTTPClient http;
+  if (!beginHttp(http, withBoard(api(c, "/launcher")))) {
+    error = "アドレスが正しくありません";
+    return -1;
+  }
+  http.setTimeout(10000);
+  authorize(http, c);
+  int code = http.GET();
+  String resp = code > 0 ? http.getString() : String();
+  http.end();
+  if (code == 404) return 0;   // 配信なし（古い ControlDeck も 404）
+  if (code != 200) {
+    error = detailOf(resp, code);
+    return -1;
+  }
+  JsonDocument doc;
+  if (deserializeJson(doc, resp)) {
+    error = "応答を読めません";
+    return -1;
+  }
+  out.version = String((const char *)(doc["version"] | ""));
+  out.sha256 = String((const char *)(doc["sha256"] | ""));
+  out.url = String((const char *)(doc["url"] | ""));
+  out.board = String((const char *)(doc["board"] | ""));
+  out.size = doc["size"] | 0;
+  out.sha256.toLowerCase();
+  if (out.version.isEmpty() || out.sha256.length() != 64 || out.size == 0) {
+    error = "配信の項目が欠けています";
+    return -1;
+  }
+  return 1;
 }
 
 int cmpVer(const String &a, const String &b) {
