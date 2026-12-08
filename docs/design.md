@@ -142,6 +142,7 @@ Launcher から**借りる考え方**: 区画の読み取り（アプリの有�
   - 機種ごとの目録（2026-12-06）: ランチャーは自分の機種（`src/boardq.h` の `kBoard`＝`stopwatch`・`cores3`）を目録の要求と bin の取得に `?board=` で付ける。ControlDeck はその機種の bin があるアプリだけを返し、各項目に `board` を入れる。ランチャーは自分の機種と違う項目を捨てる（`board` の無い項目は StopWatch 用＝board を知らない古い ControlDeck の目録。CoreS3 では入れない）。試験は `test/test_boardq.cpp`。
   - 登録: 既存の `PUT /companion/firmware?version=` に `kind` を足す（互換: 省略は従来の `m5-stopwatch`）。
   - **GitHub Release の取り込み**: 管理者が「ChaosWatch の最新を取り込む」（`gh` 相当の取得はサーバー側。Release API の `digest` の sha256 と照合してから置く）。**時計は GitHub と直接話さない**（時計は LAN の ControlDeck だけ。TLS の証明書管理・リダイレクトを時計に持たせない）。
+  - 目録の更新待ち（2026-12-09）: 目録を呼ぶと ControlDeck は GitHub 側の更新を行うことがある。その間の返事は `{apps:[…], updating:true, retry_after:<秒>, update:{id,version}?}`（古い ControlDeck は返さない＝updating なし＝従来どおり）。ランチャーは「目録を更新しています」（副題に取り込み中のアプリと版・経過の秒）の画面を出し、`retry_after` を 2〜10 秒へ丸めた間隔（無ければ 3 秒）で同じ目録を取り直し、`updating` が false になったらその目録を出す。**最大 120 秒**で諦めて今ある目録を出し「更新を待てませんでした」を添える・タッチかボタンでもやめて今ある目録を出す・取り直しが通信で失敗したら今ある目録を出して終える（Wi-Fi は待つ間つないだまま）。描き直すのは経過の行だけ（CoreS3 の全画面描画は遅い）。判断は `src/catwait.h`（試験 `test/test_catwait.cpp`）・画面は `draw::catalogWait`（uishot `23_catalog_updating`）。
   - 今の `GET /device/status` の `firmware`（コンパニオン用）は、移行の間は残し、ランチャーが入ったあとはランチャーが `apps` を見る。
 - 画面（Settings › アカウント › コンパニオン機器）: 機器ごとの「入っているアプリ（面・版）」と「更新する」。ランチャーが診断で送る。
 - 試験: kind ごとの登録・不正な画像の拒否・古い版の拒否・機器の鍵での取得・他の kind へ触れない、を `test_companion.py` に足す（この PR では実装しない）。

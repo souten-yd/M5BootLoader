@@ -239,6 +239,7 @@ static std::vector<Scene> scenes() {
   });
   add("19_progress_install", [] { draw::progress(cv, *B, tx::kPgInstall, tx::kPgKeepPower, 0.42f); });
   add("20_progress_wifi", [] { draw::progress(cv, *B, tx::kPgWifi, "home-ap", -1); });
+  add("23_catalog_updating", [] { draw::catalogWait(cv, *B, tx::kPgCatUpdating, F(tx::kPgCatUpdatingFmt, "ChaosHead", "0.4.3"), F(tx::kPgCatElapsedFmt, 12), caps.buttons ? tx::kPgCatCancelKeys : tx::kPgCatCancelTouch, false); });
   add("21_splash", [] { draw::splash(cv, *B, tiles(true)[0], 0.6f, caps.buttons); });
   if (!SMALL) add("22_home_sliding", [] { v = homeView(true); home.focus = 2; home.shift = 0.5f; renderView(); });
   else add("22_home_pressed", [] { v = homeView(true); home.pressed = 1; renderView(); });
@@ -424,6 +425,13 @@ static int partialChecks() {
     [&] { draw::progress(cv, *B, tx::kPgInstall, tx::kPgKeepPower, 0.0f); draw::progress(cv, *B, tx::kPgInstall, tx::kPgKeepPower, 0.1f); },
     [&] { for (int p = 12; p <= 100; p += 2) draw::progress(cv, *B, tx::kPgInstall, tx::kPgKeepPower, p / 100.f); },
     [&] { draw::progress(cv, *B, tx::kPgInstall, tx::kPgKeepPower, 1.0f); });
+  {
+    std::string sub = F(tx::kPgCatUpdatingFmt, "ChaosHead", "0.4.3"), hint = tx::kPgCatCancelTouch;
+    fail += samePixels("catalog_wait_step",
+      [&] { draw::catalogWait(cv, *B, tx::kPgCatUpdating, sub, F(tx::kPgCatElapsedFmt, 3), hint, false); },
+      [&] { for (int s = 4; s <= 12; s++) draw::catalogWait(cv, *B, tx::kPgCatUpdating, sub, F(tx::kPgCatElapsedFmt, s), hint, true); },
+      [&] { draw::catalogWait(cv, *B, tx::kPgCatUpdating, sub, F(tx::kPgCatElapsedFmt, 12), hint, false); });
+  }
   Tile t0 = tiles(true)[0];
   fail += samePixels("splash_step",
     [&] { draw::splash(cv, *B, t0, 0.0f, caps.buttons); },

@@ -154,6 +154,13 @@ constexpr const char *kPgWifi = "Wi-Fi に接続中";
 constexpr const char *kPgCatalog = "アプリ一覧を取得中";
 constexpr const char *kPgSdRead = "SD カードを読み込み中";
 constexpr const char *kPgVerify = "照合中";
+// 目録の更新待ち（ControlDeck が GitHub から取り込んでいる間・design.md 7.4）
+constexpr const char *kPgCatUpdating = "目録を更新しています";
+constexpr const char *kPgCatUpdatingFmt = "%s %s を取得中";
+constexpr const char *kPgCatUpdatingGeneric = "GitHub から取り込み中";
+constexpr const char *kPgCatElapsedFmt = "経過 %d 秒";
+constexpr const char *kPgCatCancelKeys = "ボタンかタッチで待つのをやめる";
+constexpr const char *kPgCatCancelTouch = "画面にタッチで待つのをやめる";
 
 // ---- 自動起動の前の画面
 constexpr const char *kSplashBoot = "を起動します";
@@ -168,6 +175,8 @@ constexpr const char *kNtWifiFail = "Wi-Fi に接続できません";
 constexpr const char *kNtNeedSetup = "先に ControlDeck から USB で登録してください";
 constexpr const char *kNtCatalogFailFmt = "アプリ一覧を取得できません: %s";
 constexpr const char *kNtCatalogFmt = "アプリ %d 件";
+constexpr const char *kNtCatalogWaitTimeout = "更新を待てませんでした。今の一覧を出します";
+constexpr const char *kNtCatalogWaitFail = "更新の確認に失敗しました。今の一覧を出します";
 constexpr const char *kNtTableRead = "区画表を読み取れません";
 constexpr const char *kNtNoCatalog = "配信されていません";
 constexpr const char *kNtBlocked = "先にランチャーのアップデートが必要です（メニュー）";
