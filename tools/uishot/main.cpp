@@ -73,7 +73,7 @@ static std::vector<Tile> tiles(bool withApps) {
             g_img[y * 32 + x] = d < 90 ? icon::rgb565(255, 230, 90) : icon::rgb565(20 + y * 3, 60 + y * 4, 160 + x * 2);
           }
       }
-      Tile t = app("paint", "おえかき", F(tx::kStInstalledSdFmt, "1.0.0"), draw::kOk, icon::kSd);
+      Tile t = app("paint", "おえかき", F(tx::kStInstalledSdFmt, "1.0.0"), draw::kOk, icon::kSd | icon::kSync);
       t.img = g_img.data();
       v.push_back(t);
     }
@@ -241,6 +241,44 @@ static std::vector<Scene> scenes() {
   add("21_splash", [] { draw::splash(cv, *B, tiles(true)[0], 0.6f, caps.buttons); });
   if (!SMALL) add("22_home_sliding", [] { v = homeView(true); home.focus = 2; home.shift = 0.5f; renderView(); });
   else add("22_home_pressed", [] { v = homeView(true); home.pressed = 1; renderView(); });
+  // 素材の更新（SD・CoreS3）
+  add("23_confirm_sync", [] {
+    v.title = tx::kSyncTitle; v.firstSlot = 1;
+    v.body = {"ChaosHead", F(tx::kSyncBodyFmt, 4218, "507.5MB"), F(tx::kSyncEtaFmt, "31 分")};
+    v.items.push_back(mk(tx::kCancel)); v.items.push_back(mk(tx::kSyncGo, draw::kGo));
+    renderView();
+  });
+  add("24_confirm_sync_install", [] {
+    v.title = tx::kSyncInstTitle; v.firstSlot = 1;
+    v.body = {"ChaosHead", F(tx::kSyncInstBodyFmt, "1.6MB", "507.5MB"), F(tx::kSyncEtaFmt, F(tx::kDurHourFmt, 1, 5).c_str())};
+    v.items.push_back(mk(tx::kCancel)); v.items.push_back(mk(tx::kSyncInstGo, draw::kGo));
+    renderView();
+  });
+  add("25_confirm_sync_launch", [] {
+    v.title = tx::kSyncLaunchTitle; v.titleCol = draw::kWarn; v.firstSlot = 1;
+    v.body = {"ChaosHead", F(tx::kSyncLaunchBodyFmt, "12.4MB"), F(tx::kSyncEtaFmt, F(tx::kDurMinFmt, 2).c_str())};
+    v.items.push_back(mk(tx::kSyncLaunchGo, draw::kGo)); v.items.push_back(mk(tx::kSyncLaunchSkip));
+    renderView();
+  });
+  add("26_progress_sync", [] {
+    draw::progress(cv, *B, tx::kPgSyncFetch, F(tx::kPgSyncCountFmt, 1530, 4218) + F(tx::kPgSyncFailedFmt, 2) + F(tx::kPgSyncEtaFmt, F(tx::kDurMinFmt, 14).c_str()), 0.36f, F(tx::kPgSyncHintRateFmt, "812KB"));
+  });
+  add("26b_progress_sync_confirm", [] {   // 1 回目のタッチの後（もう一度で中止）
+    draw::progress(cv, *B, tx::kPgSyncCheck, F(tx::kPgSyncCountFmt, 3198, 4180), 0.76f, tx::kPgSyncConfirm);
+  });
+  add("27_result_sync_partial", [] {
+    v.title = tx::kResSyncPartial; v.titleCol = draw::kErr; v.firstSlot = 2;
+    v.body = wrapBody(F(tx::kResSyncPartialFmt, 3));
+    v.pin = mk(tx::kBack);
+    renderView(-1);
+  });
+  add("28_detail_sync", [] {
+    v = detailView(tiles(true)[1]);
+    v.items.push_back(mk(tx::kBoot, draw::kGo));
+    v.items.push_back(mk(tx::kSyncItem, draw::kBtn, true, F(tx::kSyncAvailFmt, "12.4MB"), draw::kWarn));
+    v.items.push_back(mk(tx::kDelete));
+    renderView();
+  });
   return s;
 }
 

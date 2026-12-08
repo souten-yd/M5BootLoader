@@ -218,4 +218,51 @@ constexpr const char *kRjBoard = "別の機種のランチャーです";
 constexpr const char *kRjVersion = "版が配信の情報と違います";
 constexpr const char *kRjNoMark = "ランチャーではありません";
 
+
+// ---- 素材の更新（SD・CoreS3。design.md 20 章）
+constexpr const char *kSyncItem = "素材を更新";
+constexpr const char *kSyncItemSub = "SD の素材を最新にします";
+constexpr const char *kSyncAvailFmt = "更新あり（%s）";
+constexpr const char *kSyncTitle = "素材を更新しますか？";
+constexpr const char *kSyncBodyFmt = "%d 件 ・ %s";
+constexpr const char *kSyncEtaFmt = "約 %sかかります";
+constexpr const char *kSyncGo = "更新する";
+constexpr const char *kSyncInstTitle = "インストールしますか？";
+constexpr const char *kSyncInstBodyFmt = "アプリ %s ＋ 素材 %s";
+constexpr const char *kSyncInstGo = "素材もインストール";
+constexpr const char *kSyncLaunchTitle = "素材の更新があります";
+constexpr const char *kSyncLaunchBodyFmt = "更新の大きさ %s";
+constexpr const char *kSyncLaunchGo = "更新してから起動";
+constexpr const char *kSyncLaunchSkip = "このまま起動";
+constexpr const char *kDurLess = "1 分";
+constexpr const char *kDurMinFmt = "%d 分";
+constexpr const char *kDurHourFmt = "%d 時間 %d 分";
+constexpr const char *kPgSyncIndex = "素材の一覧を受け取り中";
+constexpr const char *kPgSyncCheck = "SD の素材を確認中";
+constexpr const char *kPgSyncFetch = "素材を取り込み中";
+constexpr const char *kPgSyncDelete = "古い素材を整理中";
+constexpr const char *kPgSyncWait = "少し待っています";
+constexpr const char *kPgSyncRowsFmt = "%d 件";
+constexpr const char *kPgSyncCountFmt = "%d / %d 件";
+constexpr const char *kPgSyncEtaFmt = " ・ 残り %s";
+constexpr const char *kPgSyncHintRateFmt = "%s/秒 ・ タッチで中止";
+constexpr const char *kPgSyncFailedFmt = " ・ 失敗 %d";
+constexpr const char *kPgSyncWaitFmt = "混み合っています。%d 秒待ちます";
+constexpr const char *kPgSyncTouch = "画面にタッチで中止";
+constexpr const char *kPgSyncConfirm = "もう一度タッチで中止（3 秒以内）";
+constexpr const char *kResSyncOk = "素材を更新しました";
+constexpr const char *kResSyncOkFmt = "%d 件、%s を取り込みました。";
+constexpr const char *kResSyncCancel = "中止しました";
+constexpr const char *kResSyncResume = "もう一度「素材を更新」を押すと、続きから取り込みます。";
+constexpr const char *kResSyncWifi = "Wi-Fi が切れました";
+constexpr const char *kResSyncPartial = "一部を取り込めませんでした";
+constexpr const char *kResSyncPartialFmt = "%d 件が失敗しました。もう一度「素材を更新」を押すと、その分を取り込み直します。";
+constexpr const char *kResSyncFail = "素材を更新できません";
+constexpr const char *kResSyncNoSpace = "SD の空きが足りません";
+constexpr const char *kResSyncNoSpaceFmt = "あと %s 必要です。不要なファイルを消してください。";
+constexpr const char *kNtSyncLatest = "素材は最新です";
+constexpr const char *kNtSyncNone = "このアプリに素材はありません";
+constexpr const char *kNtSyncCancelled = "中止しました";
+constexpr const char *kNtSyncFailFmt = "素材を更新できません: %s";
+
 }  // namespace tx
