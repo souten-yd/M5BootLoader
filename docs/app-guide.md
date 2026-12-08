@@ -243,6 +243,7 @@ StopWatch は 2 → 3。途中の道が失敗したら（SD を抜いた・Wi-Fi
 - 置く場所: SD は `/apps/<id>/app.json` の `icon`・`color`。目録（ControlDeck の `/companion/device/apps`）は各アプリの `icon`・`color`（ランチャー 0.4.0 から読む。どちらも任意）。両方にあれば SD が先。
 - 絵の作り方の目安: 32×32 を 4 倍（StopWatch の中央は 128px）まで引き伸ばすので、**細い線や小さい字を入れない**。StopWatch は円に切り抜くので、**大事な部分を中央の円（直径 32 の内接円）に収める**。背景は透明にせず塗る（透明は持てない）。
 - 状態の印（更新・未インストール・SD・前回起動・要注意）はランチャーがアイコンの四隅に重ねる。アプリの絵の四隅には大事なものを置かない。
+- 既存のアプリ（companion・chaoshead・chaoswatch・splashbox）の絵と色の正本は [assets/app-icons/](../assets/app-icons/)（`icons.json` に `name`・`color`・`icon`。`preview.png` が両機種での見え方）。各アプリはここから SD の `app.json` と Release の `manifest.json` へ写す（ChaosHead は `assets/app-icon/` に写し、包みの道具が両方へ入れる）。
 - 画面の見本は `tools/uishot`（host で全画面を PNG にする。`cmake -S tools/uishot -B build/uishot && cmake --build build/uishot && build/uishot/uishot <出力先>`）。
 
 ## 6. 仕上げの前の確かめ（PR を出す前）
