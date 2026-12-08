@@ -77,11 +77,12 @@ struct LineWriter {
   bool ok = false;
   bool open(const std::string &path, bool append = false) {
     sdlock::Guard g;
-    if (!sdstore::begin()) return false;
+    if (!sdstore::begin()) { Serial.printf("[sync] writer: sd begin failed %s\n", path.c_str()); return false; }
     sdfile::mkdirs(path);
     if (!append) SD.remove(path.c_str());
     f = SD.open(path.c_str(), append ? FILE_APPEND : FILE_WRITE);
     ok = (bool)f;
+    if (!ok) Serial.printf("[sync] writer: open failed %s errno=%d\n", path.c_str(), errno);
     return ok;
   }
   void flush() {
@@ -214,7 +215,9 @@ inline bool sdSame(const std::string &abs, const Row &row, Ticker &tk) {
 }
 
 inline void cleanWork(const std::string &root, const std::string &id) {
-  for (const char *e : {".work", ".work.tmp", ".pos", ".del", ".rows", ".fail", ".new.tmp"}) sdRemove(metaPath(root, id, e));
+  // .new.tmp はここで消さない: 受け取った目録を .new へ改名する直前にも呼ぶため（消すと改名する物が無くなる。2026-12-09 実機で発見）。
+  // 残った .new.tmp は、次に目録を受け取るとき LineWriter::open が書き直す
+  for (const char *e : {".work", ".work.tmp", ".pos", ".del", ".rows", ".fail"}) sdRemove(metaPath(root, id, e));
 }
 
 // 目録を受け取って検査し、前回の記録と突き合わせて、取るもの・消すものの一覧を作る。
