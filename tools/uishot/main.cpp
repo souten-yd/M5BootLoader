@@ -263,6 +263,9 @@ static std::vector<Scene> scenes() {
   add("26_progress_sync", [] {
     draw::progress(cv, *B, tx::kPgSyncFetch, F(tx::kPgSyncCountFmt, 1530, 4218) + F(tx::kPgSyncFailedFmt, 2) + F(tx::kPgSyncEtaFmt, F(tx::kDurMinFmt, 14).c_str()), 0.36f, F(tx::kPgSyncHintRateFmt, "812KB"));
   });
+  add("26b_progress_sync_confirm", [] {   // 1 回目のタッチの後（もう一度で中止）
+    draw::progress(cv, *B, tx::kPgSyncCheck, F(tx::kPgSyncCountFmt, 3198, 4180), 0.76f, tx::kPgSyncConfirm);
+  });
   add("27_result_sync_partial", [] {
     v.title = tx::kResSyncPartial; v.titleCol = draw::kErr; v.firstSlot = 2;
     v.body = wrapBody(F(tx::kResSyncPartialFmt, 3));

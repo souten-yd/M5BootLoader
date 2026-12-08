@@ -249,6 +249,7 @@ constexpr const char *kPgSyncHintRateFmt = "%s/秒 ・ タッチで中止";
 constexpr const char *kPgSyncFailedFmt = " ・ 失敗 %d";
 constexpr const char *kPgSyncWaitFmt = "混み合っています。%d 秒待ちます";
 constexpr const char *kPgSyncTouch = "画面にタッチで中止";
+constexpr const char *kPgSyncConfirm = "もう一度タッチで中止（3 秒以内）";
 constexpr const char *kResSyncOk = "素材を更新しました";
 constexpr const char *kResSyncOkFmt = "%d 件、%s を取り込みました。";
 constexpr const char *kResSyncCancel = "中止しました";

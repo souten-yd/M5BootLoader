@@ -1377,14 +1377,23 @@ void runInstall(const InstallReq &q) {
 // 入口は 3 つ: 手で「素材を更新」（詳細）・目録からインストール／アップデートするとき（続けて取り込む）・起動の前（更新ありのとき確認）。
 InstallReq syInstall;   // Install のとき、取り込みの後に入れるアプリ
 #if defined(BOARD_CORES3)
-uint32_t syncT0 = 0, syncDraw = 0, syncSer = 0;
-void syncBegin() { syncT0 = millis(); syncDraw = 0; syncSer = 0; cpuFast(); cpuHold = true; }
+uint32_t syncT0 = 0, syncDraw = 0, syncSer = 0, syncArm = 0;   // syncArm: 1 回目のタッチの時刻（0 = なし）
+bool syncTouchPrev = false;
+void syncBegin() { syncT0 = millis(); syncDraw = 0; syncSer = 0; syncArm = 0; syncTouchPrev = false; cpuFast(); cpuHold = true; }
 void syncEnd() { cpuHold = false; }
 // 進み具合の画面（0.5 秒ごと）と、USB シリアルの PROGRESS 行（2 秒ごと）。画面にタッチすると中止
 bool syncCb(const sdsyncrun::Progress &p, void *) {
   M5.update();
   uint32_t now = millis();
-  if (now - syncT0 > 1500 && M5.Touch.getCount() > 0) return false;   // 押したまま始まった操作では中止しない
+  // 中止は 3 秒以内に 2 回タッチ（1 回の触れで 10 分の照合が最初からになった。2026-12-09 実機）。押したまま始まった操作は数えない
+  bool touching = M5.Touch.getCount() > 0;
+  if (syncArm && now - syncArm > 3000) { syncArm = 0; syncDraw = 0; }
+  if (touching && !syncTouchPrev && now - syncT0 > 1500) {
+    if (syncArm) return false;
+    syncArm = now;
+    syncDraw = 0;   // すぐ「もう一度で中止」を出す
+  }
+  syncTouchPrev = touching;
   if (now - syncDraw >= 500) {
     syncDraw = now;
     const char *title = tx::kPgSyncFetch;
@@ -1404,6 +1413,7 @@ bool syncCb(const sdsyncrun::Progress &p, void *) {
         hint = tf(tx::kPgSyncHintRateFmt, rate.c_str());
       }
     }
+    if (syncArm) hint = tx::kPgSyncConfirm;
     showProgress(title, line, frac, hint);
   }
   if (now - syncSer >= 2000) {
