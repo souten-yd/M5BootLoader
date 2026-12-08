@@ -1,7 +1,7 @@
 # アプリアイコン（assets/app-icons/）
 
 ランチャーのホームに並ぶ 4 アプリ（companion・chaoshead・chaoswatch・splashbox）のアイコン一式。
-`icons.json` がランチャーへ渡す本体、`preview.png` が両機種での見え方の見本。
+`icons.json` が 4 アプリ分の出典（ここから SD の `app.json` や目録へ載せて使う。ランチャー自身はこの JSON を直接読まない）、`preview.png` が両機種での見え方の見本。
 
 ## 各アイコンの意図と採用色
 
@@ -12,7 +12,7 @@
 | chaoswatch | ChaosWatch | 目盛りと針を描いた時計の文字盤。下の三つの四角はバンド | `#E08A2C` |
 | splashbox | SplashBox | 箱の両壁の間へ落ちる一滴と、下に溜まる水 | `#26A69A` |
 
-どの絵も背景は採用色を暗くした一色で、絵は採用色の明暗だけで描いている。
+どの絵も背景は採用色を暗くした一色。companion・chaoswatch・splashbox の絵は採用色 1 色のみで、chaoshead だけ採用色を基調にした明暗 6 色で描いている。
 32×32 は StopWatch で円に、CoreS3 で角丸に切り抜かれるので、大事な部分は中央の円に収めてある（[docs/app-guide.md](../../docs/app-guide.md) 5.1）。
 
 ## ファイル一覧
@@ -40,3 +40,5 @@ python3 -c "import base64,struct,sys;from PIL import Image;print(base64.b64encod
 ## 見本
 
 `assets/app-icons/preview.png`
+
+実機は 32×32 の `icon` を拡大して出すため、見本は元絵（`icon-128.png`）からの見え方の模写であり、実機の画素そのものではない。
