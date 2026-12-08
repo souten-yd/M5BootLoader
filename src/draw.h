@@ -271,6 +271,11 @@ inline void badges(Canvas &cv, int cx, int cy, int size, uint8_t b, bool round, 
     badgeDot(cv, cx + k, cy - k, r, kWarn, bg);
     badgeArrow(cv, cx + k, cy - k, r, true);
   }
+  if (b & icon::kSync) {   // 素材の更新あり: 右上が空いていれば右上、使われていれば右の真ん中
+    int sr = std::max(6, r * 85 / 100), sy = (b & (icon::kAlert | icon::kUpdate)) ? cy : cy - k;
+    badgeDot(cv, cx + k, sy, sr, kAccent, bg);
+    badgeArrow(cv, cx + k, sy, sr, false);
+  }
   if (b & icon::kNotInstalled) {
     badgeDot(cv, cx + k, cy + k, r, kFaint, bg);
     badgeArrow(cv, cx + k, cy + k, r, false);
@@ -854,7 +859,7 @@ inline ProgressState &progressState() {
   static ProgressState s;
   return s;
 }
-inline Dirty progress(Canvas &cv, const ui::Board &B, const std::string &title, const std::string &line, float frac) {
+inline Dirty progress(Canvas &cv, const ui::Board &B, const std::string &title, const std::string &line, float frac, const std::string &hint = "") {
   const int W = B.w, CX = B.w / 2, R = B.w / 2;
   float f = frac < 0 ? 0 : (frac > 1 ? 1 : frac);
   ProgressState &ps = progressState();
@@ -877,6 +882,7 @@ inline Dirty progress(Canvas &cv, const ui::Board &B, const std::string &title, 
       text(cv, f24(), kFg, fit(cv, title, W - 20), CX, 66);
       cv.setFont(f16());
       text(cv, f16(), kDim, fit(cv, line, W - 20), CX, 100);
+      if (!hint.empty()) text(cv, f16(), kFaint, fit(cv, hint, W - 20), CX, 216);
       if (frac < 0)
         for (int i = -1; i <= 1; i++) cv.fillCircle(CX + i * 22, 140, 5, i == 0 ? kAccent : kFaint);
     }

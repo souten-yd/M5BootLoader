@@ -25,7 +25,7 @@
 
 上から順に選びます。
 
-1. **ランチャーから入れる**（Wi-Fi の目録・CoreS3 はマイクロ SD。SD へは `tools/sdctl.py push-app --port …` で置く）。sha256 の照合と後始末をランチャーが行うので、いちばん安全です。
+1. **ランチャーから入れる**（Wi-Fi の目録・CoreS3 はマイクロ SD。SD へは `tools/sdctl.py push-app --port …` で置く。素材は ControlDeck から Wi-Fi でも更新できる: 下の節）。sha256 の照合と後始末をランチャーが行うので、いちばん安全です。
    - SD の置き方: `/apps/<id>/app.bin` と `/apps/<id>/app.json`（`{"name":"…","version":"…","sha256":"…"}`）。`<id>` は小文字・数字・`-`・`_` で 12 文字まで。
 2. **USB で、すでにある面へ app だけを書く**（開発中の差し替え）。
    - 書く前に、その面の今の中身を `read_flash <開始> <大きさ> 控え.bin` で控える。
@@ -79,8 +79,11 @@
 - 別の版の platform（例: `espressif32@6.x` の Arduino 2.x）を使うプロジェクトは、`platformio.ini` の `[platformio]` に `core_dir = ~/.platformio-<名前>` を書いて、置き場を分けます。分けないと共有の framework を上書きし、ほかのプロジェクトのビルドが壊れます（2026-12-06 に起きた）。
 - ほかの担い手のビルドを `pkill -f "pio run"` のように広く止めない。自分の PID だけを止めます。
 
-## 機器の上の設定・Wi-Fi 転送・USB ストレージは無い（2026-12-06）
-ControlDeck の USB 登録（下の prov）に置き換えたため、ランチャーから消しました（利用者の依頼・design.md 16 章）。設定は USB の `prov`、SD への書き込みは USB シリアル（`tools/sdctl.py --port …`）だけです。`sdctl.py` の `--via`・`--host`・`--pin` はもうありません。
+## 機器の上の設定・PC からの Wi-Fi 転送・USB ストレージは無い（2026-12-06）
+ControlDeck の USB 登録（下の prov）に置き換えたため、ランチャーから消しました（利用者の依頼・design.md 16 章）。設定は USB の `prov`、PC から SD への書き込みは USB シリアル（`tools/sdctl.py --port …`）だけです。`sdctl.py` の `--via`・`--host`・`--pin` はもうありません。**PC から機器へ書き込む Wi-Fi の口（待ち受けるサーバー）は作りません。**
+
+### これとは別: ControlDeck からの取り寄せ（2026-12-08・ランチャー 0.5.0）
+CoreS3 は、機器の鍵つきの GET で **ControlDeck から素材を SD へ取りに行く**（`sdsync`・詳細の「素材を更新」・インストールのとき・起動の前。design.md 20 章）。機器が待ち受けることはなく、PC から書き込む口でもありません。置くのはランチャーが目録で照合した（size・crc32）ファイルだけで、消すのも前回の記録に載るものだけ。利用者が手で置いたファイルには触りません。USB の `sdctl.py` は引き続き使えます。
 
 ## USB シリアルの口を開いた直後に書かない（CoreS3・2026-12-06）
 CoreS3 は口を開くと再起動することがあります。起動が終わる前（約 4 秒）に命令を書くと、USB の口が詰まり、その後の書き込みがすべて時間切れになります（機器のリセットまで戻りません）。道具は開いてから起動の出力が静まるまで待ってから書きます（`tools/sdctl.py` はそうしてある）。詰まったら `esptool --after hard-reset read_flash 0x8000 0x20 x.bin` のような読むだけの操作でリセットしてから使い直します。

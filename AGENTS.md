@@ -20,7 +20,9 @@
 - ランチャーの画面の文言は `src/strings.h` の 1 か所。直したら `tools/uishot` で全画面を描いて確かめる（font に無い字は □ になる。`uishot --check` が見つける）。
 - ランチャーの描く時間は、**実機の `perf`（USB シリアル）で測る**。host（`uishot --bench`）の時間は実機を表さない（2026-12-08 実測: host 28µs の画面が CoreS3 で 135ms）。原因は **PSRAM のスプライトへの書き込みが遅い**こと（320×240 の塗りつぶしだけで 37ms）。CoreS3 は内蔵 RAM の帯 1 本に帯ごとに描き、StopWatch は変わった所だけ描いて送る。CPU は描く間だけ 240MHz、止まっている間は 80MHz（design.md 18.6）。推測で直さず、`perf` の内訳を見てから直す。
 - **ランチャー自身は Wi-Fi で更新できる**（メニュー › ランチャーのアップデート・design.md 19 章）。新しい像をアプリの領域の写しへ取り寄せ、写しから起動した新しいランチャーが factory を書く。途中で電源が切れても USB なしで続きを行う。判断は `src/selfupd.h`（host 試験 `test_selfupd` が全段の電源断を試す）。像にはランチャーの印 `CDLAUNCHER-SELF:1|<機種>|<版>|`（`main.cpp` の `kSelfMark`）を必ず残す。消すと Wi-Fi の更新で拒まれる。配信の口は ControlDeck の `GET /api/v1/companion/device/launcher?board=`（19.5）。
-- アプリには `shim/` の `launcher_shim.h`（と素材を使うなら `launcher_assets.h` ほか 3 本）を入れる。自分の OTA を持たない。
+- **StopWatch は Wi-Fi で少しずつ読み込む形、CoreS3 は SD カードに全データを取り込む形**（2026-12-08 利用者の決定）。CoreS3 は、目録からアプリをインストール・アップデートするとき（素材の目録 `data-index` があれば）続けて素材の全部を SD へ取り込む（確認の画面にプログラム + 素材の大きさと見込みの時間）。詳細の「素材を更新」と USB の `sdsync <id> [--dry]` は手で行う入口。起動のとき目録の rev が記録と違えば「更新してから起動／このまま起動」（Wi-Fi が無い・目録が取れないときは何も出さず起動）。StopWatch に SD の同期は入れない。判断は `src/sdsync.h`（host 試験 `test_sdsync`）・実行は `src/sdsyncrun.h`・設計は design.md 20 章。目録は全部を RAM に持たず 1 行ずつ検査・突き合わせる／一時名（`.part`）で書いて改名／**消すのはランチャーが置いたもの（前回の記録にあるもの）だけ**／`last=` のファイルは最後に置く／同期の間はアプリを起動させない。PC から機器へ書き込む Wi-Fi の口は作らない（rules.md）。
+- **予備の Wi-Fi**: NVS `cdwifi` の `ssid2`・`pass2`（ControlDeck が `prov` で登録・無ければ予備なし）。接続の順はランチャーも shim も `shim/launcher_wifi.h`（予備があるときだけスキャンし、見える方から。design.md 21 章）。shim を更新しないアプリは予備を使わない。
+- アプリには `shim/` の `launcher_shim.h`（と素材を使うなら `launcher_assets.h` ほか 4 本）を入れる。自分の OTA を持たない。
 - 機器へ書く前に、機器（MAC）・`fuser`・区画表を確かめる。`pio run -t upload` は使わない。nvs は動かさない。区画表を変える前に、全体のバックアップを取る。
 - 決まりや作り方が変わったら、app-guide.md とこのファイルを同じ PR で直す（読む人がいつも最新を読めるように）。
 - 結論・報告・PR 本文・Release ノートは日本語で書く。

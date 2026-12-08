@@ -19,11 +19,13 @@
 1. **StopWatch と CoreS3 の両方を、同時並行で作る。** 片方だけで仕上げてから移すことはしない。1 つのソースから env で両機種を作り、機種による違いは `Board.h` の 1 か所に集める（3 章）。
 2. **素材を届ける 3 つの方法を、最初から用意する**（4 章）。
    - **本体**: 像（firmware.bin）に埋め込む。最低限遊べる「基本の素材」。通信も SD も無くても動く。
-   - **SD**: CoreS3 のマイクロ SD に置く。全部の素材をそろえた形。
+   - **SD**: CoreS3 のマイクロ SD に置く。全部の素材をそろえた形。**ControlDeck から Wi-Fi で更新できる**（ランチャー 0.5.0・design.md 20 章）。
    - **ストリーミング**: ControlDeck（LAN）から、要る分だけ HTTP で取り寄せる。SD の無い StopWatch の主な道。
 
+   **方針（2026-12-08 利用者の決定）: StopWatch は Wi-Fi で少しずつ読み込む形（アプリが HTTP で取る）。CoreS3 は SD カードに全データを取り込む形。** StopWatch に SD の同期は入れない。CoreS3 では、目録（ControlDeck）からアプリをインストール・アップデートするとき、そのアプリに素材の目録（`data-index`）があれば、続けて素材の全部を SD へ取り込む（確認の画面にプログラムと素材を合わせた大きさと見込みの時間を出す）。アプリの詳細の「素材を更新」は手で行う入口。起動のとき、素材の目録の rev が記録と違えば「更新してから起動／このまま起動」を出す（Wi-Fi が無い・目録が取れないときは何も出さずに起動する）。
+
    **どの道を使うかは自動で決まる。利用者は何も設定しない。** ランチャーが起動の直前に「今の環境」（SD が読めたか・通信できる設定か）をアプリへ渡し、shim の共通の部品（`shim/launcher_assets.h`）が、SD → ストリーミング → 本体の順に試す。アプリは `launcher::assets::begin(...)` と `launcher::assets::read(...)` を呼ぶだけで、素材がどこから来たかを知らなくてよい。**どの道でも取れないときは本体（基本の素材）に落ちて、止まらずに動き続ける。**
-3. **ランチャーの shim を入れる**（`shim/` の `launcher_shim.h`・`launcher_assets.h` と、それが読む `launcher_env.h`・`launcher_chain.h`・`launcher_plan.h` を全部アプリへ写す）。`setup()` の最初で `launcher::begin("<id>", 版)`、30 秒ほど動いたら `launcher::confirm()`、戻る操作は `launcher::back()`。
+3. **ランチャーの shim を入れる**（`shim/` の `launcher_shim.h`・`launcher_assets.h` と、それが読む `launcher_env.h`・`launcher_chain.h`・`launcher_plan.h`・`launcher_wifi.h` を全部アプリへ写す）。`setup()` の最初で `launcher::begin("<id>", 版)`、30 秒ほど動いたら `launcher::confirm()`、戻る操作は `launcher::back()`。
 4. **自分の OTA（`Update`）を持たない。** 更新はランチャー（目録・SD）が行う。
 5. **`pio run -t upload` は使わない。** 実機へ書く前に [rules.md](rules.md) を読む。
 6. **大きさ**: 像は 64KB 以上 4MB 以下（ControlDeck の目録の上限）。それより大きい素材は、本体に埋め込まず SD かストリーミングへ回す。
@@ -136,7 +138,7 @@ constexpr bool kHasKeys = false; constexpr bool kHasSd = true;
 #include <M5Unified.h>
 #if APP_LAUNCHER
 #include "launcher_shim.h"     // このリポジトリの shim/ から写す（目印を volatile で読む版）
-#include "launcher_assets.h"   // 素材の共通の部品（launcher_env.h・launcher_chain.h・launcher_plan.h も同じ所へ写す）
+#include "launcher_assets.h"   // 素材の共通の部品（launcher_env.h・launcher_chain.h・launcher_plan.h・launcher_wifi.h も同じ所へ写す）
 #endif
 
 static const uint8_t kLogo[] = { /* 基本の素材（本体に埋め込む） */ };
@@ -190,6 +192,8 @@ void loop() {
 
 鍵・パスワードは `cdenv` に写さない。Wi-Fi・url・key は NVS の `cdwifi`・`cdctl` を読む（書かない・ログに出さない）。
 
+**予備の Wi-Fi**: `cdwifi` の `ssid2`・`pass2`（ControlDeck で登録する 2 つめの接続先。無ければ空）も shim が読み、プライマリが見えずセカンダリが見えるときはセカンダリへつなぐ（順序は `shim/launcher_wifi.h`・design.md 21 章）。**アプリ側で `launcher_wifi.h` を含む新しい shim へ更新しないと、予備は使われない**（古い shim はプライマリだけ）。
+
 **道の順**（`shim/launcher_plan.h` の `launcher::plan(boardHasSd, sd, net)`・host 試験あり）:
 1. **SD**: `sd` が 1 のときだけ（CoreS3）。`/apps/<id>/data/<パス>`
 2. **ストリーミング**: `net` が 1 のとき。`<abase>/<パス>`（`Authorization: Bearer <機器の鍵>`・Range で部分読みもできる）
@@ -200,6 +204,11 @@ StopWatch は 2 → 3。途中の道が失敗したら（SD を抜いた・Wi-Fi
 **古いランチャー・USB で単体に書いたアプリのとき**（`cdenv` が無い）: 部品は `fromLauncher=false` として、機種が CoreS3 なら自分で SD を試し、`cdwifi`・`cdctl` がそろっていればストリーミングも試し、最後に本体へ落ちる。つまり同じコードのまま動く。
 
 **将来**（ランチャー側・未実装。streaming.md 4.3 段 3）: アプリの面の後ろの素材の区画 `d_<id>`（mmap）が入ったら、StopWatch は区画 → ストリーミング → 本体になる。アプリのコードは変えない。
+
+### 4.2.1 SD の素材の Wi-Fi 更新（CoreS3・2026-12-08）
+ControlDeck が `GET …/apps/<id>/data-index`（`CDIDX1`）と `data/<相対パス>` を配信するアプリは、ランチャーが差分だけ SD の `<root>/<相対パス>` へ取り込む（`root` は目録の見出し。chaoshead は `/`）。アプリが気にすること:
+- 取り込み中はアプリは起動しない。最後に置くファイル（`last=`。chaoshead は索引・manifest）は、ほかの全部が揃ってから置かれるので、**索引・manifest が新しければ素材は揃っている**と考えてよい。
+- `<root>/.cdsync/` はランチャーの作業の置き場。アプリは触らない。`*.part` は取り込み中の一時ファイル（読まない）。
 
 ### 4.3 SD を読むときの注意（CoreS3）
 共通の部品が守っている決まりだが、自分で SD を触るアプリ（ChaosHead の `CardLease` など）も同じにする。
@@ -222,7 +231,7 @@ StopWatch は 2 → 3。途中の道が失敗したら（SD を抜いた・Wi-Fi
 | 方法 | いつ使う | やり方 |
 |---|---|---|
 | 目録（Wi-Fi） | 配る・更新する | GitHub Release に `<id>-launcher.bin`（StopWatch）と `<id>-cores3-launcher.bin`（CoreS3）を載せる。ControlDeck の `backend/app/companion/apps.py` の `APPS` に repo と資産名を足す（ControlDeck への PR）。管理者が画面で取り込むと、機器の一覧に出る |
-| SD（CoreS3） | 目録を通さず手元で入れる・素材ごと渡す | `tools/sdctl.py push-app --port …` で `/apps/<id>/app.bin` と `app.json`（`{"name","version","sha256"}`、任意で `description`・32×32 の `icon`・`color`。5.1）を置く。素材は `/apps/<id>/data/` へ |
+| SD（CoreS3） | 目録を通さず手元で入れる・素材ごと渡す（素材は **Wi-Fi でも更新できる**: 詳細の「素材を更新」・`sdsync <id>`。ControlDeck に素材の目録 `data-index` があるアプリだけ。ランチャーが置いたファイルだけを更新・削除し、利用者が置いたものには触らない） | `tools/sdctl.py push-app --port …` で `/apps/<id>/app.bin` と `app.json`（`{"name","version","sha256"}`、任意で `description`・32×32 の `icon`・`color`。5.1）を置く。素材は `/apps/<id>/data/` へ |
 | USB で面へ直に | 開発中の差し替え | [rules.md](rules.md) 3 章の 2。書く前の確かめ（機器の MAC・`fuser`・区画表・控え）を必ずする |
 
 ランチャーは、目録や SD に新しい版があれば「アップデートあり」を出し、起動の操作で入れ替える。面が足りなければ、SD に元のあるアプリから古い順に空ける。

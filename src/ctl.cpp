@@ -1,6 +1,7 @@
 #include "ctl.h"
 #include "sdcat.h"
 #include "boardq.h"
+#include "../shim/launcher_wifi.h"
 #include <HTTPClient.h>
 #include <WiFi.h>
 #ifndef LAUNCHER_NO_TLS
@@ -49,10 +50,22 @@ bool wifiConnect(const Cfg &c, uint32_t timeoutMs) {
   // 弱い方を選ぶと鍵の交換が時間切れ（reason 15）になる（2026-12-06 StopWatch）。全チャンネルを調べて最も強い AP へ。
   WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
   WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
-  WiFi.begin(c.ssid.c_str(), c.pass.c_str());
-  uint32_t t0 = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - t0 < timeoutMs) delay(50);
-  return WiFi.status() == WL_CONNECTED;
+  // 予備（ssid2）があるときだけスキャンして順を決める（shim/launcher_wifi.h。アプリの shim と同じ規則）。1 回ごとに timeoutMs
+  bool hasS = c.ssid2.length() > 0, pVis = false, sVis = false;
+  if (hasS) {
+    int n = WiFi.scanNetworks(false, false);
+    for (int i = 0; i < n; i++) { String s = WiFi.SSID(i); if (s == c.ssid) pVis = true; if (s == c.ssid2) sVis = true; }
+    WiFi.scanDelete();
+  }
+  int used = launcher::wifi::connectInOrder(launcher::wifi::order(hasS, pVis, sVis), [&](int w) {
+    if (WiFi.status() != WL_CONNECTED && w == launcher::wifi::Secondary) { WiFi.disconnect(false, false); delay(100); }   // 失敗したプライマリの再試行を止めてから
+    if (w == launcher::wifi::Secondary) WiFi.begin(c.ssid2.c_str(), c.pass2.c_str()); else WiFi.begin(c.ssid.c_str(), c.pass.c_str());
+    uint32_t t0 = millis();
+    while (WiFi.status() != WL_CONNECTED && millis() - t0 < timeoutMs) delay(50);
+    return WiFi.status() == WL_CONNECTED;
+  });
+  if (used >= 0) Serial.printf("wifi: %s\n", used == launcher::wifi::Secondary ? "secondary" : "primary");   // SSID・パスワードは出さない
+  return used >= 0;
 }
 
 void wifiOff() {
@@ -191,6 +204,58 @@ int fetchLauncher(const Cfg &c, LauncherOffer &out, String &error) {
     return -1;
   }
   return 1;
+}
+
+namespace {
+// HTTPClient::writeToStream へ渡す受け皿。受け取った分を sink へ流す（チャンク転送も HTTPClient が解く）
+class SinkStream : public Stream {
+ public:
+  SinkStream(Sink s, void *u) : sink_(s), user_(u) {}
+  size_t write(uint8_t b) override { return write(&b, 1); }
+  size_t write(const uint8_t *d, size_t n) override {
+    if (stopped) return 0;
+    if (!sink_(d, n, user_)) { stopped = true; return 0; }
+    return n;
+  }
+  int available() override { return 0; }
+  int read() override { return -1; }
+  int peek() override { return -1; }
+  bool stopped = false;
+ private:
+  Sink sink_;
+  void *user_;
+};
+}  // namespace
+
+GetResult dataGet(const Cfg &c, const String &apiPath, const String &ifNoneMatch, Sink sink, void *user, uint32_t timeoutMs) {
+  GetResult r;
+  HTTPClient http;
+  if (!beginHttp(http, api(c, String("/apps/") + apiPath))) { r.err = "アドレスが正しくありません"; return r; }
+  http.setTimeout(timeoutMs);
+  http.setReuse(false);
+  authorize(http, c);
+  if (ifNoneMatch.length()) http.addHeader("If-None-Match", ifNoneMatch);
+  const char *hdrs[] = {"Retry-After"};
+  http.collectHeaders(hdrs, 1);
+  int code = http.GET();
+  r.code = code;
+  if (code == 429) {
+    r.retryAfter = http.header("Retry-After").toInt();
+    http.end();
+    return r;
+  }
+  if (code != 200) {
+    r.err = code > 0 ? String("エラー ") + code : String("通信できません（") + HTTPClient::errorToString(code) + "）";
+    http.end();
+    return r;
+  }
+  SinkStream ss(sink, user);
+  int n = http.writeToStream(&ss);
+  r.stopped = ss.stopped;
+  r.complete = n >= 0 && !ss.stopped;
+  if (n < 0 && !ss.stopped) r.err = String("受信が途中で切れました（") + n + "）";
+  http.end();
+  return r;
 }
 
 int cmpVer(const String &a, const String &b) {

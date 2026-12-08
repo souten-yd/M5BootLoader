@@ -1,5 +1,5 @@
 // ランチャーの設定と台帳（NVS）。設計: docs/design.md 4・7・8 章
-//   cdwifi : ssid / pass            Wi-Fi（ランチャーが持ち主。アプリは読むだけ）
+//   cdwifi : ssid / pass            Wi-Fi（ランチャーが持ち主。アプリは読むだけ）。ssid2 / pass2 は予備の接続先（無ければ空＝予備なし。旧版と互換。順序は shim/launcher_wifi.h）
 //   cdctl  : url / key / name / tz  ControlDeck の住所・機器の鍵・名前・時差（分）
 //   cdlaunch: p<offset 16進> = "id|版"（区画の中身。区画は開始位置で引く: 区画表を書き換えると番号がずれるため）、
 //             try / ok = 起動の試行と確認、lastoff = 最後に起動した区画の開始位置、
@@ -17,6 +17,7 @@
 
 struct Cfg {
   String ssid, pass;
+  String ssid2, pass2;   // 予備の接続先（空なら無し。cdcomp の写しには持たない）
   String url, key;
   String name = "StopWatch";
   int16_t tzMin = 540;
@@ -32,6 +33,8 @@ inline void load(Cfg &c) {
   if (p.begin("cdwifi", true)) {
     c.ssid = p.getString("ssid", "");
     c.pass = p.getString("pass", "");
+    c.ssid2 = p.getString("ssid2", "");
+    c.pass2 = p.getString("pass2", "");
     p.end();
   }
   if (p.begin("cdctl", true)) {
@@ -61,7 +64,7 @@ inline void load(Cfg &c) {
 
 inline void save(const Cfg &c) {
   Preferences p;
-  if (p.begin("cdwifi", false)) { p.putString("ssid", c.ssid); p.putString("pass", c.pass); p.end(); }
+  if (p.begin("cdwifi", false)) { p.putString("ssid", c.ssid); p.putString("pass", c.pass); p.putString("ssid2", c.ssid2); p.putString("pass2", c.pass2); p.end(); }
   if (p.begin("cdctl", false)) {
     p.putString("url", c.url);
     p.putString("key", c.key);
