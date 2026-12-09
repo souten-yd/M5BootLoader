@@ -420,7 +420,7 @@ inline void tileFast(Canvas &cv, int cx, int cy, int size, const Tile &t, bool r
 }
 
 // 今スプライトに載っている画面（部分だけ描き直してよいかの判断に使う。別の画面が載っていたら全部描く）
-enum Shown { kShownNone, kShownList, kShownClock, kShownCarousel, kShownGrid, kShownProgress, kShownSplash, kShownWait };
+enum Shown { kShownNone, kShownList, kShownClock, kShownCarousel, kShownGrid, kShownProgress, kShownSplash, kShownWait, kShownTouch };
 inline Shown &shown() {
   static Shown s = kShownNone;
   return s;
@@ -951,6 +951,38 @@ inline Dirty catalogWait(Canvas &cv, const ui::Board &B, const std::string &titl
   text(cv, B.round ? f20() : f16(), kFg, fit(cv, elapsed, ew), CX, ey + eh / 2);
   d.full = !part;
   d.add(ex, ey, ew, eh);
+  return d;
+}
+
+// ---- タッチの補正の目標の画面（毎回全部描く。5 回しか描かない）。印は十字と丸。
+// cancelRect を持つ機種（タッチだけの CoreS3）は、画面の下に「やめる」の枠を描く（hasCancel）。名前は ui.h の Rect
+inline ui::Rect touchCancelRect(const ui::Board &B) { return ui::Rect{B.w / 2 - 50, B.h - 34, 100, 30}; }
+inline Dirty touchTarget(Canvas &cv, const ui::Board &B, int tx, int ty, const std::string &step, const std::string &prompt, const std::string &cancel, bool cancelBox) {
+  const int W = B.w, CX = B.w / 2;
+  Dirty d;
+  shown() = kShownTouch;
+  cv.fillScreen(kBg);
+  if (B.round) {
+    ring(cv, CX, B.w / 2, B.w / 2 - 18, B.w / 2 - 6, 0, 360, kCard);
+    text(cv, f28(), kFg, step, CX, 122);
+    text(cv, f20(), kDim, fit(cv, prompt, 330), CX, 160);
+    text(cv, f16(), kFaint, fit(cv, cancel, 300), CX, 340);
+  } else {
+    text(cv, f24(), kFg, step, CX, 30);
+    text(cv, f16(), kDim, fit(cv, prompt, W - 20), CX, 58);
+  }
+  const int r = B.round ? 20 : 14, arm = B.round ? 34 : 24;
+  cv.drawCircle(tx, ty, r, kAccent);
+  cv.drawCircle(tx, ty, r - 1, kAccent);
+  cv.drawFastHLine(tx - arm, ty, arm * 2 + 1, kAccent);
+  cv.drawFastVLine(tx, ty - arm, arm * 2 + 1, kAccent);
+  cv.fillCircle(tx, ty, 2, kFg);
+  if (cancelBox) {
+    ui::Rect c = touchCancelRect(B);
+    cv.fillRoundRect(c.x, c.y, c.w, c.h, 8, kCard);
+    text(cv, f16(), kDim, cancel, c.x + c.w / 2, c.y + c.h / 2);
+  }
+  d.full = true;
   return d;
 }
 

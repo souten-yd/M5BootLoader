@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 #include "../../src/draw.h"
+#include "../../src/touchcal.h"
 
 using draw::Item;
 using draw::Kind;
@@ -57,7 +58,7 @@ static std::vector<uint16_t> g_img;
 static std::vector<Tile> tiles(bool withApps) {
   std::vector<Tile> v;
   if (withApps) {
-    v.push_back(app("companion", "コンパニオン", F(tx::kStInstalledFmt, "0.5.2"), draw::kOk, icon::kLast));
+    v.push_back(app("companion", "コンパニオン", F(tx::kStInstalledFmt, "0.5.3"), draw::kOk, icon::kLast));
     v.push_back(app("chaoswatch", "ChaosWatch", F(tx::kStUpdateFmt, "1.4.0"), draw::kWarn, icon::kUpdate));
     if (SMALL) v.push_back(app("splashbox", "SplashBox", F(tx::kStSdOnlyFmt, "0.2.0"), draw::kAccent, icon::kSd | icon::kNotInstalled));
     else v.push_back(app("splashbox", "SplashBox", F(tx::kStNotInstalledFmt, "0.2.0"), draw::kDim, icon::kNotInstalled));
@@ -228,6 +229,7 @@ static std::vector<Scene> scenes() {
     v.title = tx::kMenu;
     v.items.push_back(mk(tx::kMenuSetup)); v.items.push_back(mk(tx::kMenuRefresh)); v.items.push_back(mk(tx::kMenuTime)); v.items.push_back(mk(tx::kMenuAutoOn));
     if (SMALL) v.items.push_back(mk(tx::kMenuSdScan));
+    v.items.push_back(mk(tx::kMenuTouch, draw::kBtn, true, tx::kMenuTouchOff));
     v.items.push_back(mk(tx::kMenuDiag)); v.pin = mk(tx::kBack);
   };
   add("13_menu", [menu] { menu(); renderView(); });
@@ -308,6 +310,35 @@ static std::vector<Scene> scenes() {
     v.items.push_back(mk(tx::kBoot, draw::kGo));
     v.items.push_back(mk(tx::kSyncItem, draw::kBtn, true, F(tx::kSyncAvailFmt, "12.4MB"), draw::kWarn));
     v.items.push_back(mk(tx::kDelete));
+    renderView();
+  });
+  // タッチの補正（22 章）
+  add("29_touchcal_menu", [] {
+    v.title = tx::kTcTitle;
+    v.items.push_back(info(tx::kTcHow, tx::kTcHowSub, draw::kAccent));
+    v.items.push_back(mk(tx::kTcStart, draw::kGo, true, tx::kTcNowOn));
+    v.items.push_back(mk(tx::kTcReset, draw::kBtn, true, tx::kTcResetSub));
+    v.pin = mk(tx::kBack);
+    renderView(1);
+  });
+  auto target = [](int i) {
+    touchcal::Pt tg[touchcal::kN];
+    touchcal::targets(B->round, B->w, B->h, tg);
+    draw::touchTarget(cv, *B, (int)tg[i].x, (int)tg[i].y, F(tx::kTcStepFmt, i + 1, touchcal::kN), tx::kTcPrompt, caps.buttons ? tx::kTcCancelKeys : tx::kTcCancelTouch, !caps.buttons);
+  };
+  add("30_touchcal_target_center", [=] { target(0); });
+  add("30b_touchcal_target_bottom", [=] { target(2); });
+  add("30c_touchcal_target_corner", [=] { target(SMALL ? 4 : 3); });
+  add("31_touchcal_result", [] {
+    v.title = tx::kTcResultTitle; v.titleCol = draw::kOk; v.firstSlot = 2;
+    v.body = {F(tx::kTcBeforeFmt, 14.3), F(tx::kTcAfterFmt, 2.1)};
+    v.items.push_back(mk(tx::kTcSave, draw::kGo)); v.items.push_back(mk(tx::kTcAgain)); v.pin = mk(tx::kTcQuit);
+    renderView();
+  });
+  add("32_touchcal_fail", [] {
+    v.title = tx::kTcFailTitle; v.titleCol = draw::kErr; v.firstSlot = 2;
+    v.body = wrapBody(tx::kTcFailFar);
+    v.items.push_back(mk(tx::kTcAgain, draw::kGo)); v.pin = mk(tx::kTcQuit);
     renderView();
   });
   return s;

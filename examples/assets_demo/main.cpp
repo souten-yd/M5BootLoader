@@ -2,6 +2,7 @@
 #include <M5Unified.h>
 #include "launcher_shim.h"
 #include "launcher_assets.h"
+#include "launcher_touch.h"
 
 static const uint8_t kHello[] = {'h', 'e', 'l', 'l', 'o'};
 static const launcher::assets::Builtin kBuiltin[] = {{"hello.txt", kHello, sizeof(kHello)}};
@@ -19,4 +20,10 @@ void setup() {
     M5.Display.println(buf);
 }
 
-void loop() { M5.update(); }
+void loop() {
+  M5.update();
+  auto t = M5.Touch.getDetail();
+  int x = t.x, y = t.y;
+  launcher::touchFix(x, y);   // タッチの補正（shim/launcher_touch.h）の呼び方の見本
+  (void)x; (void)y;
+}

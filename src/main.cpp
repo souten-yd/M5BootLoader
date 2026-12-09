@@ -45,6 +45,7 @@
 #include "store.h"
 #include "strings.h"
 #include "ui.h"
+#include "touchstore.h"
 
 #if defined(BOARD_CORES3)
 #define LAUNCHER_BOARD "cores3"
@@ -99,8 +100,8 @@ struct Err { uint32_t t; String m; } errRing[20];
 int errCount = 0;
 
 M5Canvas cv(&M5.Display);
-enum class Screen { Clock, Home, Detail, Menu, Diag, Setup, Result, Confirm, ConfirmBoot, ConfirmSelf, ConfirmSync } screen = Screen::Clock;
-enum Bid { B_NONE, B_BOOT, B_INSTALL, B_DEL, B_BACK, B_TO_APPS, M_OPEN, M_SETUP, M_REFRESH, M_TIME, M_AUTO, M_DIAG, M_SENDDIAG, M_SDSCAN, R_BOOT, C_DELDO, C_BOOTGO, C_INFO, M_SELF, C_SELFGO, B_SYNC, C_SYNCGO, C_SYNCSKIP, B_ROW0 = 100 };
+enum class Screen { Clock, Home, Detail, Menu, Diag, Setup, Result, Confirm, ConfirmBoot, ConfirmSelf, ConfirmSync, TouchCal, TouchCalResult } screen = Screen::Clock;
+enum Bid { B_NONE, B_BOOT, B_INSTALL, B_DEL, B_BACK, B_TO_APPS, M_OPEN, M_SETUP, M_REFRESH, M_TIME, M_AUTO, M_DIAG, M_SENDDIAG, M_SDSCAN, R_BOOT, C_DELDO, C_BOOTGO, C_INFO, M_SELF, C_SELFGO, B_SYNC, C_SYNCGO, C_SYNCSKIP, M_TOUCH, C_TCSTART, C_TCRESET, C_TCSAVE, B_ROW0 = 100 };
 
 using draw::Item;
 using draw::View;
@@ -853,6 +854,8 @@ draw::Tile tileOf(const Row &r) {
   return t;
 }
 
+touchcal::Result tcRes;   // 補正の結果（TouchCalResult の画面が出す・保存する）
+
 Item mk(const String &l1, int id, uint16_t col = C_BTN, bool en = true, const String &l2 = "", uint16_t l2col = C_DIM) {
   Item i;
   i.l1 = S(l1); i.l2 = S(l2); i.id = id; i.col = col; i.en = en; i.l2col = l2col;
@@ -1042,6 +1045,7 @@ View buildView() {
                                         : (selfNewer() ? tf(tx::kSelfAvailFmt, selfOffer.version.c_str())
                                                        : (selfKnown >= 0 ? tf(tx::kSelfLatestFmt, LAUNCHER_VERSION) : String(tx::kSelfCheck))),
                            selfNewer() ? C_WARN : C_DIM));
+      v.items.push_back(mk(tx::kMenuTouch, M_TOUCH, C_BTN, true, touchstore::current().set ? tx::kMenuTouchOn : tx::kMenuTouchOff));
       v.items.push_back(mk(tx::kMenuDiag, M_DIAG));
       v.pin = mk(tx::kBack, B_BACK);
       break;
@@ -1071,6 +1075,33 @@ View buildView() {
       v.items.push_back(mkInfo(tx::kSetupPair, cfg.key.length() ? tf(tx::kSetupPairedFmt, cfg.name.c_str()) : String(tx::kUnpaired), cfg.key.length() ? C_DIM : C_WARN));
       v.pin = mk(tx::kBack, B_BACK);
       v.initFocus = board::kHasPinnedRow ? -1 : 0;
+      break;
+    case Screen::TouchCal:
+      v.title = tx::kTcTitle;
+      v.items.push_back(mkInfo(tx::kTcHow, tx::kTcHowSub, C_ACCENT));
+      v.items.push_back(mk(tx::kTcStart, C_TCSTART, C_GO, true, touchstore::current().set ? tx::kTcNowOn : tx::kTcNowOff));
+      v.items.push_back(mk(tx::kTcReset, C_TCRESET, C_BTN, touchstore::current().set, tx::kTcResetSub));
+      v.pin = mk(tx::kBack, B_BACK);
+      v.initFocus = 1;
+      break;
+    case Screen::TouchCalResult:
+      if (tcRes.why == touchcal::Why::Ok) {
+        v.title = tx::kTcResultTitle;
+        v.titleCol = C_OK;
+        v.firstSlot = 2;
+        v.body = {S(tf(tx::kTcBeforeFmt, tcRes.errBefore)), S(tf(tx::kTcAfterFmt, tcRes.errAfter))};
+        v.items.push_back(mk(tx::kTcSave, C_TCSAVE, C_GO));
+        v.items.push_back(mk(tx::kTcAgain, C_TCSTART));
+      } else {
+        v.title = tx::kTcFailTitle;
+        v.titleCol = C_ERR;
+        v.firstSlot = 2;
+        v.body = {tcRes.why == touchcal::Why::TooFar ? tx::kTcFailFar
+                  : tcRes.why == touchcal::Why::BadScale ? tx::kTcFailScale
+                  : tcRes.why == touchcal::Why::BadShift ? tx::kTcFailShift : tx::kTcFailDegenerate};
+        v.items.push_back(mk(tx::kTcAgain, C_TCSTART, C_GO));
+      }
+      v.pin = mk(tx::kTcQuit, B_BACK);
       break;
     case Screen::Result:
       v.title = S(resultTitle);
@@ -2389,6 +2420,52 @@ void rescanSd() {
 }
 
 // ------------------------------------------------------------ 入力の処理
+// ---- タッチの補正（design.md 22 章）。5 つの目標を 1 つずつ出し、叩いた生の座標を集める（補正はかけない）。
+// 画面の他の処理は止めて、ここで M5.update() を回す。やめる: StopWatch は黄・青のどちらかのボタン、CoreS3 は画面の下の「やめる」・60 秒触らないとき。
+bool touchCalCollect() {
+  touchcal::Pt tg[touchcal::kN], raw[touchcal::kN];
+  touchcal::targets(B.round, B.w, B.h, tg);
+  const bool cancelBox = !board::kHasButtons;
+  const std::string cancel = board::kHasButtons ? tx::kTcCancelKeys : tx::kTcCancelTouch;
+  cpuFast();
+  M5.update();
+  for (uint32_t t0 = millis(); M5.Touch.getCount() > 0 && millis() - t0 < 3000;) { M5.update(); delay(10); }   // メニューを押した指が離れるのを待つ
+  bool ok = true;
+  for (int i = 0; i < touchcal::kN && ok; i++) {
+    std::string step = S(tf(tx::kTcStepFmt, i + 1, touchcal::kN));
+    auto fn = [&](bool) { return draw::touchTarget(cv, B, (int)tg[i].x, (int)tg[i].y, step, tx::kTcPrompt, cancel, cancelBox); };
+    if (strip) paint(0, 0, B.w, B.h, [&] { fn(false); });
+    else pushDirty(fn(false));
+    bool pressed = false;
+    float lx = 0, ly = 0;
+    uint32_t tStart = millis();
+    for (;;) {
+      M5.update();
+      if (board::kHasButtons && (M5.BtnA.wasPressed() || M5.BtnB.wasPressed())) { ok = false; break; }
+      if (millis() - tStart > 60000) { ok = false; break; }
+      auto t = M5.Touch.getDetail();
+      if (t.wasPressed()) pressed = true;
+      if (pressed && t.isPressed()) { lx = t.x; ly = t.y; }
+      if (pressed && t.wasReleased()) {
+        ui::Rect c = draw::touchCancelRect(B);
+        if (cancelBox && lx >= c.x && lx < c.x + c.w && ly >= c.y && ly < c.y + c.h) { ok = false; break; }
+        raw[i] = {lx, ly};
+        break;
+      }
+      delay(5);
+    }
+    delay(120);   // 次の目標へ。続けて叩いた指の跳ね返りを拾わない
+  }
+  lastAct = millis();
+  cpuSlow();
+  if (ok) tcRes = touchcal::solve(tg, raw, touchcal::kN);
+  return ok;
+}
+void touchCalStart() {
+  if (touchCalCollect()) go(Screen::TouchCalResult);
+  else { setNotice(tx::kNtTcQuit); go(Screen::TouchCal); }
+}
+
 void doBack() {
   setNotice("");
   switch (screen) {
@@ -2403,6 +2480,8 @@ void doBack() {
     case Screen::ConfirmSync: ctl::wifiOff(); go(Screen::Detail); break;
     case Screen::Result: pendingBoot = -1; go(Screen::Home); break;
     case Screen::Setup: go(Screen::Menu); break;
+    case Screen::TouchCal: go(Screen::Menu); break;
+    case Screen::TouchCalResult: go(Screen::TouchCal); break;
   }
 }
 
@@ -2447,6 +2526,18 @@ void dispatch(int id) {
       redraw();
       break;
     }
+    case M_TOUCH: setNotice(""); go(Screen::TouchCal); break;
+    case C_TCSTART: touchCalStart(); break;
+    case C_TCSAVE:
+      if (tcRes.why == touchcal::Why::Ok && touchstore::save(tcRes.cal)) setNotice(tx::kNtTcSaved);
+      else setNotice(tx::kNtTcSaveFail, true);
+      go(Screen::TouchCal);
+      break;
+    case C_TCRESET:
+      if (touchstore::clear()) setNotice(tx::kNtTcCleared);
+      else setNotice(tx::kNtTcSaveFail, true);
+      redraw();
+      break;
     case M_AUTO: cfg.autoStart = !cfg.autoStart; store::setAuto(cfg.autoStart); redraw(); break;
     case M_SDSCAN:
       showProgress(tx::kPgSdRead, "");
@@ -2581,6 +2672,7 @@ void handleInput(const ui::Input &in) {
 void serialHelp() {
   Serial.println("ControlDeck launcher " LAUNCHER_VERSION);
   Serial.println("commands: ver | slots | pt | ledger | wifi | sd | diag | perf | erase <ota_N の N> | prov {json} | prov test | help");
+  Serial.println("touchcal | touchcal clear   (タッチの補正の今の値を出す・消す)");
   Serial.println("compact plan | compact run   (アプリを先頭側へ詰め直す。plan は計画だけ・run は今の空きを全部まとめる)");
   Serial.println("selfupdate status | check | set <url> <size> <sha256> <version> | run [--force] [--stop-after download|trial|half|copied|clean]");
 #if defined(BOARD_CORES3)
@@ -2623,6 +2715,11 @@ void serialCommand(String line) {
       else runCompaction(l, empty, cp.moves, tx::kThenAgain);
     }
     Serial.println("END");
+  } else if (line == "touchcal" || line == "touchcal clear") {
+    if (line == "touchcal clear") Serial.println(touchstore::clear() ? "[touchcal] cleared" : "[touchcal] ERR clear");
+    const touchcal::Cal &c = touchstore::current();
+    Serial.printf("touchcal set=%d ax=%.5f bx=%.3f ay=%.5f by=%.3f\n", c.set, c.ax, c.bx, c.ay, c.by);
+    if (screen == Screen::Menu || screen == Screen::TouchCal) redraw();
   } else if (line == "ledger") {
     Serial.printf("try=%u ok=%u lastoff=0x%X auto=%d failed=%d ptv=%u\n", ledger::getU("try"), ledger::getU("ok"), ledger::lastOff(), cfg.autoStart, failedBoot, ledger::getU("ptv"));
     for (auto &s : slots) Serial.printf("%s=%s\n", ledger::partKey(s.off).c_str(), ledger::get(ledger::partKey(s.off).c_str()).c_str());
@@ -3014,6 +3111,7 @@ void setup() {
     cv.createSprite(M5.Display.width(), M5.Display.height());
   }
   store::load(cfg);
+  touchstore::current() = touchstore::load();   // 補正は入力を読む前に
   Serial.printf("[self] %s\n", kSelfMark);
   compactResumeOnBoot();   // 電源が切れた詰め直しの続き（区画を読む前・自己更新の続きより先）
   selfUpdateOnBoot();   // 自己更新の続き（多くは再起動して戻らない）。区画を読む前に
