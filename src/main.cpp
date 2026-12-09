@@ -20,6 +20,7 @@
 #include "board.h"
 #include "ctl.h"
 #include "catwait.h"
+#include "compact.h"
 #include "draw.h"
 #include "icon.h"
 #include "image.h"
@@ -184,23 +185,32 @@ bool readLayout(ptable::Layout &l, bool dropStorage = true) {
   return true;
 }
 
-// 区画表を書き換えて、次の起動をランチャーにして再起動する（成功すると戻らない）。失敗は false（表は元のまま、または書き直し中の最悪は USB で戻す）。
-// 手順: RAM で検査 → 書く → 読み戻して一致 → otadata を消す → 再起動。区画表は起動時にしか読まれないため。
-bool applyTable(const ptable::Layout &cur, const ptable::Layout &next, bool stay) {
+// 区画表を RAM で検査して書く（再起動はしない）。成功で true。失敗は false（表は元のまま、または書き直し中の最悪は USB で戻す）。
+// 詰め直し（compact）は、1 つ動かすたびにこれで表を書く。checkBattery = false は、電源断の続き（途中で止められない）
+bool commitTable(const ptable::Layout &cur, const ptable::Layout &next, bool checkBattery = true) {
   std::string err;
   if (!ptable::check(next, err)) { logErr(String("表の検査に失敗: ") + err.c_str()); return false; }
   if (!ptable::sameFixed(cur, next)) { logErr("固定の区画が変わる表は書きません"); return false; }
   std::vector<uint8_t> tbl = ptable::build(next);
   ptable::Layout chk;
   if (!ptable::parse(tbl.data(), tbl.size(), board::kArea, false, chk, err) || ptable::build(chk) != tbl) { logErr("組み立てた表が読み戻せません"); return false; }
-  String why = batteryRefusal();
-  if (why.length()) { logErr(why); return false; }
+  if (checkBattery) {
+    String why = batteryRefusal();
+    if (why.length()) { logErr(why); return false; }
+  }
   Serial.print(ptable::dump(cur, "partition table BEFORE").c_str());
   Serial.print(ptable::dump(next, "partition table AFTER (planned)").c_str());
   if (!ptflash::writeTable(tbl)) { logErr("区画表の書き込みに失敗"); return false; }
   ptable::Layout back;
   static uint8_t raw[ptable::kTableSize];
   if (ptflash::readTable(raw) && ptable::parse(raw, sizeof(raw), board::kArea, false, back, err)) Serial.print(ptable::dump(back, "partition table AFTER (read back)").c_str());
+  return true;
+}
+
+// 区画表を書き換えて、次の起動をランチャーにして再起動する（成功すると戻らない）。失敗は false。
+// 手順: RAM で検査 → 書く → 読み戻して一致 → otadata を消す → 再起動。区画表は起動時にしか読まれないため。
+bool applyTable(const ptable::Layout &cur, const ptable::Layout &next, bool stay) {
+  if (!commitTable(cur, next)) return false;
   ptflash::eraseOtadata();
   if (stay) { Preferences p; if (p.begin("cdlaunch", false)) { p.putUChar("stay", 1); p.end(); } }
   Serial.println("[pt] done: restarting into launcher");
@@ -1335,6 +1345,134 @@ void forgetSlots(const std::vector<uint32_t> &offs) {
   }
 }
 
+// ------------------------------------------------------------ アプリの詰め直し（compact.h・design.md 13.3）
+// 機器に触れる部分（compact::Env）。判断・手順は compact.h（host 試験 test_compact）。
+struct CompactEnv {
+  int idx = 0, count = 1;   // 何個目の移動か
+  String name;              // 今動かしているアプリの名前
+  bool readLayout(ptable::Layout &l) { return ::readLayout(l); }
+  bool writeLayout(const ptable::Layout &next) {
+    ptable::Layout cur;
+    return ::readLayout(cur) && commitTable(cur, next, false);   // 電池は始める前に確かめた。途中では止めない
+  }
+  bool read(uint32_t off, uint8_t *p, size_t n) { return ptflash::rawRead(off, p, n); }
+  bool erase(uint32_t off, uint32_t n) { return ptflash::rawErase(off, n); }
+  bool write(uint32_t off, const uint8_t *p, size_t n) { return ptflash::rawWrite(off, p, n); }
+  std::string sha(uint32_t off, uint32_t len) { return installer::flashSha(off, len).c_str(); }
+  uint32_t imageLen(uint32_t off, uint32_t size) {
+    return image::length([&](uint32_t o, uint8_t *b, size_t n) { return ptflash::rawRead(off + o, b, n); }, size);
+  }
+  void eraseOtadata() { ptflash::eraseOtadata(); }
+  bool saveRec(const compact::Rec &r) { ledger::put("cmv", String(compact::encode(r).c_str())); return true; }
+  bool loadRec(compact::Rec &r) {
+    String v = ledger::get("cmv");
+    if (v.isEmpty()) return false;
+    if (compact::decode(v.c_str(), r)) return true;
+    Serial.println("[compact] unreadable record dropped");
+    ledger::remove("cmv");
+    return false;
+  }
+  void clearRec() { ledger::remove("cmv"); }
+  // 台帳（cdlaunch）
+  bool getS(const std::string &k, std::string &v) {
+    Preferences p;
+    bool ok = false;
+    if (p.begin("cdlaunch", true)) {
+      if (p.isKey(k.c_str()) && p.getType(k.c_str()) == PT_STR) { v = p.getString(k.c_str(), "").c_str(); ok = true; }
+      p.end();
+    }
+    return ok;
+  }
+  bool hasK(const std::string &k) { return ledger::has(k.c_str()); }
+  uint32_t getU(const std::string &k, uint32_t def) { return ledger::getU(k.c_str(), def); }
+  void putU(const std::string &k, uint32_t v) { ledger::putU(k.c_str(), v); }
+  // 型ごと写して旧を消す（h・p は文字列、u は UInt、w は UChar など）
+  void moveKey(const std::string &a, const std::string &b) {
+    Preferences p;
+    if (!p.begin("cdlaunch", false)) return;
+    if (p.isKey(a.c_str())) {
+      switch (p.getType(a.c_str())) {
+        case PT_STR: p.putString(b.c_str(), p.getString(a.c_str(), "")); break;
+        case PT_U8: p.putUChar(b.c_str(), p.getUChar(a.c_str(), 0)); break;
+        case PT_U32: p.putUInt(b.c_str(), p.getUInt(a.c_str(), 0)); break;
+        case PT_I32: p.putInt(b.c_str(), p.getInt(a.c_str(), 0)); break;
+        default: break;
+      }
+      p.remove(a.c_str());
+    }
+    p.end();
+  }
+  void moveLedger(uint32_t from, uint32_t to) { compact::moveLedger(*this, from, to); }
+  void progress(uint32_t done, uint32_t total) {
+    float f = total ? ((float)idx + (float)done / total) / count : 0;
+    showProgress(tx::kPgCompact, tf(tx::kPgCompactFmt, idx + 1, count, name.c_str()), f, tx::kPgKeepPower);
+  }
+  void log(const char *m) { Serial.println(m); }
+};
+
+// 動かすアプリの名前（台帳の名乗り。無ければ ?）
+String compactNameAt(uint32_t off) {
+  int k = slotByOff(off);
+  return k >= 0 && slots[k].valid ? (slots[k].known ? nameOfId(slots[k].id) : String(tx::kNsUnknownApp)) : String("?");
+}
+
+// 詰め直しを行って、表を読み直すために再起動する（戻らない。結果は次の起動で res の画面）。
+// reclaimed = 中身の無い面（先に表から外す）。next = 詰め直しの後に行いたいこと（結果の文）。失敗でも再起動する（表は 1 つずつ書いてあるので、読み直せば正しい）
+// 再起動する理由: 区画の一覧（esp_partition）は起動のときの表のままで、書き換えた後は古い。アプリの導入・自己更新はその一覧
+// （slots）で台帳・名前を引くので、続けるなら読み直しが要る。導入・自己更新の続きは、もう一度行ってもらう（今は入る）。
+// 戻るのは、始める前の関門で断ったとき（false）だけ。
+bool runCompaction(const ptable::Layout &cur, const std::vector<uint32_t> &reclaimed, const std::vector<compact::Move> &moves, const String &then) {
+  instplan::Decision g;   // 関門は instplan::safe（移動の範囲が、固定の区画・残す面・領域の外に重ならないか）
+  g.reclaimed = reclaimed;
+  g.moves = moves;
+  std::string why;
+  if (!instplan::safe(cur, g, why)) { logErr(String("compact refused: ") + why.c_str()); setResult(false, tx::kResCompactFailed, why.c_str()); go(Screen::Result); return false; }
+  String low = batteryRefusal();
+  if (low.length()) { setNotice(low, true); return false; }
+  String names;
+  for (auto &m : moves) names += (names.length() ? "、" : "") + compactNameAt(m.from);
+  uint32_t bytes = 0;
+  for (auto &m : moves) bytes += m.size;
+  Serial.printf("[compact] %u moves, %u bytes: %s\n", (unsigned)moves.size(), (unsigned)bytes, names.c_str());
+  showProgress(tx::kPgCompact, tx::kPgKeepPower, 0);
+  forgetSlots(reclaimed);   // 空きへ戻す中身の無い面の台帳（表からも外す）
+  bool ok = true;
+  if (!reclaimed.empty()) {
+    ptable::Layout base = cur;
+    for (uint32_t r : reclaimed) base = ptable::withoutApp(base, r);
+    ok = commitTable(cur, base, false);
+  }
+  CompactEnv env;
+  env.count = (int)moves.size();
+  for (size_t i = 0; i < moves.size() && ok; i++) {
+    env.idx = (int)i;
+    env.name = compactNameAt(moves[i].from);
+    ok = compact::runMove(env, moves[i]);
+  }
+  String res = ok ? String("1|") + tx::kResCompacted + "|" + tf(tx::kResCompactedFmt, names.c_str(), then.c_str()) + "|-1"
+                  : String("0|") + tx::kResCompactFailed + "|" + tx::kResCompactFailedText + "|-1";
+  ledger::put("res", res);
+  ptflash::eraseOtadata();
+  Serial.printf("[compact] %s: restarting\n", ok ? "done" : "FAILED");
+  delay(300);
+  esp_restart();
+  for (;;) {}
+  return true;
+}
+
+// 起動の最初（自己更新の続きの前）: 電源が切れた詰め直しの続き。多くは再起動して戻らない
+void compactResumeOnBoot() {
+  CompactEnv env;
+  compact::Resume r = compact::resume(env);
+  if (r == compact::Resume::None) return;
+  if (r == compact::Resume::Failed) { logErr("compact: 続きに失敗しました（次の起動でやり直します）"); return; }
+  ledger::put("res", String("1|") + tx::kResCompacted + "|" + tx::kResCompactResumed + "|-1");
+  ptflash::eraseOtadata();
+  delay(300);
+  esp_restart();
+  for (;;) {}
+}
+
 void runInstall(const InstallReq &q) {
   const String &id = q.id;
   String why = batteryRefusal();
@@ -1369,6 +1507,11 @@ void runInstall(const InstallReq &q) {
     setResult(false, tx::kResInstallFailed, unsafe.c_str());
     pendingBoot = -1;
     go(Screen::Result);
+    return;
+  }
+  if (!dec.moves.empty()) {   // 合計は足りるが細切れ: 先に詰め直す（何も消さない）。終わったら再起動して、もう一度行ってもらう
+    Serial.printf("[plan] %s needs compaction: %u moves\n", id.c_str(), (unsigned)dec.moves.size());
+    runCompaction(cur, dec.reclaimed, dec.moves, tx::kThenInstall);
     return;
   }
   Serial.printf("[plan] %s write 0x%06X+0x%06X (%s)\n", id.c_str(), (unsigned)plan.off, (unsigned)plan.size, plan.kind == ptable::Kind::InPlace ? "in place" : "new partition");
@@ -1847,7 +1990,7 @@ void selfUpdateRun(bool force, selfupd::Stop stop) {
   if (!readLayout(lay)) { selfFail(tx::kNtTableRead); return; }
   // 写しの面の場所は、アプリの導入と同じ部品で決める（instplan.h）: 中身の無い面は空きとして数える → 足りなければ（SD のある機種）
   // SD に元があるアプリを古い順に空ける → それでも入らなければ「次のどれかを削除すると入ります」。写しはどのアプリでもない（id は空・今の面なし）
-  instplan::Decision dec = instplan::decide(lay, planSlots(""), -1, o.size, board::kHasSd);
+  instplan::Decision dec = instplan::decide(lay, planSlots(""), -1, o.size, board::kHasSd, 0);   // 写しは一時の物: 余裕 0%（64KB へ切り上げるだけ）
   ptable::Plan &plan = dec.plan;
   String evicted;
   for (uint32_t v : dec.victims) {
@@ -1861,6 +2004,10 @@ void selfUpdateRun(bool force, selfupd::Stop stop) {
   }
   std::string unsafe;
   if (!instplan::safe(lay, dec, unsafe)) { selfFail(unsafe.c_str()); return; }
+  if (!dec.moves.empty()) {   // 写しを置く連続の空きが無い: 先にアプリを詰め直す。終わったら再起動して、もう一度行ってもらう
+    Serial.printf("[self] needs compaction: %u moves\n", (unsigned)dec.moves.size());
+    if (!runCompaction(lay, dec.reclaimed, dec.moves, tx::kThenSelf)) return;
+  }
   if (!dec.victims.empty()) Serial.printf("[lru] make room for launcher: %u apps (%s)\n", (unsigned)dec.victims.size(), evicted.c_str());
   if (!dec.reclaimed.empty()) Serial.printf("[plan] empty partitions counted as free: %u\n", (unsigned)dec.reclaimed.size());
   selfupd::Rec r;
@@ -2274,6 +2421,7 @@ void handleInput(const ui::Input &in) {
 void serialHelp() {
   Serial.println("ControlDeck launcher " LAUNCHER_VERSION);
   Serial.println("commands: ver | slots | pt | ledger | wifi | sd | diag | perf | erase <ota_N の N> | prov {json} | prov test | help");
+  Serial.println("compact plan | compact run   (アプリを先頭側へ詰め直す。plan は計画だけ・run は今の空きを全部まとめる)");
   Serial.println("selfupdate status | check | set <url> <size> <sha256> <version> | run [--force] [--stop-after download|trial|half|copied|clean]");
 #if defined(BOARD_CORES3)
   Serial.println("sdsync <id> [--dry] | sdsync status   (素材の差分更新。--dry は差分の件数と大きさだけ)");
@@ -2298,6 +2446,23 @@ void serialCommand(String line) {
       Serial.printf("free total=%u largest=%u (gaps total=%u largest=%u empty_parts=%u)\n", ptable::totalFree(e), ptable::largestFree(e), ptable::totalFree(l),
                     ptable::largestFree(l), (unsigned)empty.size());
     }
+  } else if (line == "compact plan" || line == "compact run" || line == "compact") {
+    bool run = line == "compact run";
+    ptable::Layout l;
+    if (!readLayout(l)) { Serial.println("ERR table"); return; }
+    std::vector<uint32_t> empty;
+    ptable::Layout base = instplan::reclaimEmpty(l, planSlotsBare(), -1, &empty);
+    uint32_t total = ptable::totalFree(base);
+    compact::CompactPlan cp = compact::planCompact(base, total);
+    Serial.printf("[compact] free total=%u largest=%u empty_parts=%u -> %s moves=%u bytes=%u\n", total, ptable::largestFree(base), (unsigned)empty.size(),
+                  cp.ok ? "ok" : "cannot merge all", (unsigned)cp.moves.size(), cp.bytes());
+    for (auto &m : cp.moves) Serial.printf("[compact] move 0x%06X -> 0x%06X size 0x%X (%s)\n", m.from, m.to, m.size, compactNameAt(m.from).c_str());
+    if (cp.ok) Serial.print(ptable::dump(cp.next, "after compaction (planned)").c_str());
+    if (run) {
+      if (!cp.ok || cp.moves.empty()) Serial.println("[compact] nothing to do");
+      else runCompaction(l, empty, cp.moves, tx::kThenAgain);
+    }
+    Serial.println("END");
   } else if (line == "ledger") {
     Serial.printf("try=%u ok=%u lastoff=0x%X auto=%d failed=%d ptv=%u\n", ledger::getU("try"), ledger::getU("ok"), ledger::lastOff(), cfg.autoStart, failedBoot, ledger::getU("ptv"));
     for (auto &s : slots) Serial.printf("%s=%s\n", ledger::partKey(s.off).c_str(), ledger::get(ledger::partKey(s.off).c_str()).c_str());
@@ -2690,6 +2855,7 @@ void setup() {
   }
   store::load(cfg);
   Serial.printf("[self] %s\n", kSelfMark);
+  compactResumeOnBoot();   // 電源が切れた詰め直しの続き（区画を読む前・自己更新の続きより先）
   selfUpdateOnBoot();   // 自己更新の続き（多くは再起動して戻らない）。区画を読む前に
   scanSlots();
   restoreClockFromRtc();

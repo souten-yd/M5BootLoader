@@ -100,15 +100,34 @@ int main() {
     CHECK(d.plan.next.apps.size() == 4);
   }
 
-  SECTION("入らないときは何も書かない（同じ id の古い面も、ほかの面も）");
+  SECTION("細切れで入らないとき: 詰め直しで入る（何も消さない・ほかの面の位置だけ動く）");
   {
     std::vector<P> full = dev;
     full[1].valid = true;   // ota_1 にも中身がある → すき間だけ。SD に元があるアプリも無い
     Layout l = mkLayout(full);
     for (bool evict : {false, true}) {
       instplan::Decision d = instplan::decide(l, mkSlots(full), kOld, kBin, evict);
+      // 空きは合計 2752512・最大 2097152。2026-12-08 は「入らない」だった。今は詰め直して連続の空きを作る
+      CHECK(d.plan.kind == Kind::NewPart);
+      CHECK(!d.moves.empty());
+      CHECK(d.reclaimed.empty() && d.victims.empty());
+      for (auto &m : d.moves) CHECK(m.to < m.from);
+      std::string why;
+      CHECK(instplan::safe(l, d, why));
+      std::string err;
+      CHECK(check(d.plan.next, err));
+    }
+  }
+
+  SECTION("合計も足りないときは何も書かない（同じ id の古い面も、ほかの面も）");
+  {
+    std::vector<P> full = dev;
+    full[1].valid = true;
+    Layout l = mkLayout(full);
+    for (bool evict : {false, true}) {
+      instplan::Decision d = instplan::decide(l, mkSlots(full), kOld, 2 * 1024 * 1024 * 2, evict);   // 4MB（余裕込み 5MB）> 合計 2.75MB
       CHECK(d.plan.kind == Kind::Failed);
-      CHECK(d.writes().empty());
+      CHECK(d.writes().empty() && d.moves.empty());
       CHECK(d.reclaimed.empty() && d.victims.empty());
       CHECK(d.plan.freeTotal == 2752512 && d.plan.freeLargest == 2097152);
       std::string why;
@@ -129,12 +148,13 @@ int main() {
     CHECK(instplan::safe(cur, d, why));
   }
 
-  SECTION("中身の無い面でも足りなければ、SD に元がある古いアプリを空ける");
+  SECTION("合計も足りなければ（詰め直しでも入らない）、SD に元がある古いアプリを空ける");
   {
     std::vector<P> ps = dev;
+    ps[1].valid = true;    // ota_1 にも中身がある（SD に元は無い。空きの合計は 0x2A0000 だけ）
     ps[2].backed = true;   // ota_2 は SD に元がある
     ps[4].backed = true;   // ota_4 も。こちらの方が古い
-    instplan::Decision d = instplan::decide(mkLayout(ps), mkSlots(ps), -1, 3200000, true);   // 0x3E0000 要る
+    instplan::Decision d = instplan::decide(mkLayout(ps), mkSlots(ps), -1, 3200000, true);   // 0x3E0000 要る（合計の空き 0x2A0000 を越える。詰め直しでは入らない）
     CHECK(d.plan.kind == Kind::NewPart);
     CHECK(!d.victims.empty());
     for (uint32_t v : d.victims) CHECK(v == 0x730000 || v == 0xB20000);   // SD に元が無い面・同じ id の面は空けない
@@ -210,15 +230,17 @@ int main() {
       CHECK(check(d.plan.next, err));
       CHECK(sameFixed(l, d.plan.next));
       Range w = d.writes()[0];
-      for (auto &p : ps) {
-        bool gone = instplan::has(d.victims, p.off) || instplan::has(d.reclaimed, p.off);
+      for (auto &p0 : ps) {
+        P p = p0;
+        p.off = (uint32_t)compact::mapOff(d.moves, p0.off);   // 詰め直しで動いた面は、動いた後の位置で比べる
+        bool gone = instplan::has(d.victims, p0.off) || instplan::has(d.reclaimed, p0.off);
         bool ownInPlace = d.plan.kind == Kind::InPlace && p.off == d.plan.off;
         if (!gone && !ownInPlace) CHECK(!overlaps(w, p.off, p.size));   // 残す面（同じ id の古い面を含む）には書かない
-        if (instplan::has(d.victims, p.off)) CHECK(p.valid && p.backed && !p.sameId && evict);
-        if (instplan::has(d.reclaimed, p.off)) CHECK(!p.valid);
+        if (instplan::has(d.victims, p0.off)) CHECK(p.valid && p.backed && !p.sameId && evict);
+        if (instplan::has(d.reclaimed, p0.off)) CHECK(!p.valid);
         // 中身のある面は、空けると決めたもの・入れ替える自分の古い面のほかは、書いた後の表にそのまま残る
-        bool replaced = d.plan.kind == Kind::NewPart && (int64_t)p.off == oldOff;
-        if (p.valid && !instplan::has(d.victims, p.off) && !replaced) {
+        bool replaced = d.plan.kind == Kind::NewPart && (int64_t)p0.off == oldOff;
+        if (p.valid && !instplan::has(d.victims, p0.off) && !replaced) {
           const Entry *e = at(d.plan.next, p.off);
           CHECK(e && e->size == p.size);
         }

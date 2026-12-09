@@ -325,7 +325,7 @@ int main() {
     auto ent = [](uint8_t type, uint8_t sub, uint32_t off, uint32_t size) { ptable::Entry e; e.type = type; e.subtype = sub; e.offset = off; e.size = size; return e; };
     l.fixed = {ent(1, 0x02, 0x9000, 0x5000), ent(1, 0x00, 0xe000, 0x2000), ent(0, 0x00, 0x10000, 0x2C0000), ent(1, 0x03, 0xFF0000, 0x10000)};
     l.apps = {ent(0, 0x10, 0x2D0000, 0x300000), ent(0, 0x11, 0x7D0000, 0x300000), ent(0, 0x12, 0xAD0000, 0x280000), ent(0, 0x13, 0xF00000, 0xF0000)};
-    const uint32_t img = 2515088;   // CoreS3 の firmware.bin の大きさ
+    const uint32_t img = 3100000;   // 余裕込み 0x3D0000。合計 0x3B0000 を越えるので詰め直しでは入らない（LRU）。実際の 2515088 は下で別に試す
     CHECK(ptable::largestFree(l) == 0x200000);
     //            off       valid  sameId used backed
     std::vector<instplan::Slot> sl = {{0x2D0000, true, false, 5, true},    // 新しめ・SD にある
@@ -353,6 +353,12 @@ int main() {
     std::vector<instplan::Slot> nb = sl;
     for (auto &x : nb) x.backed = false;
     CHECK(instplan::decide(l, nb, -1, img, true).plan.kind == ptable::Kind::Failed);
+    // 実際の CoreS3 の firmware.bin（2515088・余裕込み 0x300000）は、合計が足りる細切れなので、アプリを外さず詰め直す
+    {
+      instplan::Decision c = instplan::decide(l, sl, -1, 2515088, true);
+      CHECK(c.plan.kind == ptable::Kind::NewPart && c.victims.empty() && !c.moves.empty());
+      CHECK(instplan::safe(l, c, why));
+    }
     // 中身の無い面は、LRU より先に空きとして数える（アプリを外さない）
     std::vector<instplan::Slot> em = sl;
     em[2].valid = false;
