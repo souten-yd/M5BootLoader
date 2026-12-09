@@ -151,34 +151,63 @@ static std::vector<Scene> scenes() {
   add("04_home_scrolled", [] { v = homeView(true); home.focus = 4; home.page = 1; renderView(); });
   add("05_home_notice", [] { v = homeView(true); st.notice = F(tx::kNtCatalogFmt, 6); renderView(); });
   add("06_home_empty", [] { v = homeView(false); v.info[0] = tx::kHomeEmptySetup; renderView(); });
-  add("07_detail_update", [] {
+  // 詳細は「起動 1 つ・アップデート 1 つ」（CoreS3 だけ「素材を更新」が続く）。見出しの 2 行目に、区画より新しい版（目録か SD）
+  auto inst = [](const char *ver, const char *mb, const char *mb2) { v.info[0] = SMALL ? F(tx::kDtInstalledShortFmt, ver, mb) : F(tx::kDtInstalledFmt, ver, mb, mb2); v.infoCol[0] = draw::kFg; };
+  auto newer = [](const char *ver, bool sd) { v.info[1] = F(SMALL ? tx::kDtNewerShortFmt : tx::kDtNewerFmt, ver, sd ? tx::kDtSrcSd : tx::kDtSrcCat); v.infoCol[1] = draw::kWarn; };
+  auto tail = [](bool sync) { if (SMALL && sync) v.items.push_back(mk(tx::kSyncItem, draw::kBtn, true, tx::kSyncItemSub)); v.items.push_back(mk(tx::kDelete)); };
+  add("07_detail_update", [=] {   // 目録が新しい（SD の写しも古い）
     v = detailView(tiles(true)[1]);
-    v.info[0] = SMALL ? F(tx::kDtInstalledShortFmt, "1.3.0", "1.8MB") : F(tx::kDtInstalledFmt, "1.3.0", "1.8MB", "2.3MB"); v.infoCol[0] = draw::kFg;
-    v.info[1] = (SMALL ? F(tx::kDtCatalogShortFmt, "1.4.0") : F(tx::kDtCatalogFmt, "1.4.0", "1.9MB")) + F(tx::kDtOtherFmt, "1.2.0"); v.infoCol[1] = draw::kWarn;
-    v.items.push_back(SMALL ? mk(tx::kBoot, draw::kGo, true, tx::kBootReturns, draw::kFg) : mk(tx::kBoot, draw::kGo));
-    v.items.push_back(mk(tx::kUpdate)); v.items.push_back(mk(F(tx::kBootOtherFmt, "1.2.0"))); v.items.push_back(mk(tx::kDelete));
+    inst("1.3.0", "1.8MB", "2.3MB"); newer("1.4.0", false);
+    v.items.push_back(SMALL ? mk(tx::kBoot, draw::kGo, true, tx::kBootReturns, draw::kDim) : mk(tx::kBoot, draw::kGo));
+    v.items.push_back(mk(SMALL ? tx::kUpdate : tx::kUpdate, draw::kBtn, true, F(SMALL ? tx::kUpdSubCatSdFmt : tx::kUpdSubCatFmt, "1.4.0"), draw::kWarn));
+    tail(true);
     renderView();
   });
-  add("08_detail_new", [] {
+  add("08_detail_new", [=] {   // 未インストール（目録だけ）
     v = detailView(tiles(true)[4]);
-    v.info[0] = tx::kDtNotInstalled; v.info[1] = F(tx::kDtCatalogFmt, "0.1.0", "1.2MB"); v.infoCol[1] = draw::kWarn;
-    v.items.push_back(mk(tx::kBoot, draw::kGo, false)); v.items.push_back(mk(tx::kInstall)); v.items.push_back(mk(tx::kDelete, draw::kBtn, false));
+    v.info[0] = tx::kDtNotInstalled; newer("0.1.0", false);
+    v.items.push_back(mk(tx::kBoot, draw::kGo, false)); v.items.push_back(mk(tx::kInstall, draw::kBtn, true, F(tx::kUpdSubCatFmt, "0.1.0"), draw::kWarn)); v.items.push_back(mk(tx::kDelete, draw::kBtn, false));
     renderView(1);
   });
   if (SMALL) {
-    add("09_detail_sd", [] {
+    add("09_detail_sd", [=] {   // SD の写しが区画より新しい: 起動は SD から本体へ写す・アップデートも SD から写す
       v = detailView(tiles(true)[2]);
-      v.info[0] = F(tx::kDtInstalledShortFmt, "0.1.0", "1.5MB"); v.infoCol[0] = draw::kFg; v.info[1] = tx::kDtNoCatalog;
-      v.items.push_back(mk(tx::kSdBoot, draw::kGo, true, F(tx::kSdBootNewFmt, "0.2.0", "1.6MB"), draw::kFg));
-      v.items.push_back(mk(tx::kBoot, draw::kBtn, true, tx::kBootSdUpdate, draw::kWarn));
-      v.items.push_back(mk(tx::kUpdate, draw::kBtn, false, tx::kWhyNoCatalog)); v.items.push_back(mk(tx::kDelete));
+      inst("0.1.0", "1.5MB", ""); newer("0.2.0", true);
+      v.items.push_back(mk(tx::kBoot, draw::kGo, true, tx::kBootSdUpdate, draw::kWarn));
+      v.items.push_back(mk(tx::kUpdate, draw::kBtn, true, F(tx::kUpdSubSdFmt, "0.2.0"), draw::kWarn));
+      tail(true);
       renderView();
     });
-    add("10_detail_noshim", [] {
+    add("09b_detail_sd_older", [=] {   // SD の写しが区画より古い（目録から新しい版を入れた後・目録は未取得）: 起動は本体のまま・アップデートで SD を新しくする
+      v = detailView(tiles(true)[2]);
+      inst("0.4.2", "1.9MB", ""); v.info[1] = tx::kDtLatestNoCat; v.infoCol[1] = draw::kDim;
+      v.items.push_back(mk(tx::kBoot, draw::kGo, true));
+      v.items.push_back(mk(tx::kUpdate, draw::kBtn, true, tx::kUpdSubWriteSd, draw::kWarn));
+      tail(true);
+      renderView();
+    });
+    add("09c_detail_sd_only", [=] {   // SD にだけある（本体に無い）
+      v = detailView(tiles(true)[2]);
+      v.info[0] = tx::kDtNotInstalled; newer("0.2.0", true);
+      v.items.push_back(mk(tx::kBoot, draw::kGo, true, tx::kBootFromSd, draw::kWarn));
+      v.items.push_back(mk(tx::kInstall, draw::kBtn, true, F(tx::kUpdSubSdFmt, "0.2.0"), draw::kWarn));
+      tail(true);
+      renderView();
+    });
+    add("09d_detail_latest", [=] {   // 何も古くない: アップデートは押せない
+      v = detailView(tiles(true)[2]);
+      inst("0.4.2", "1.9MB", ""); v.info[1] = tx::kDtLatest; v.infoCol[1] = draw::kDim;
+      v.items.push_back(mk(tx::kBoot, draw::kGo, true));
+      v.items.push_back(mk(tx::kUpdate, draw::kBtn, false, tx::kWhyLatest));
+      tail(true);
+      renderView();
+    });
+    add("10_detail_noshim", [=] {
       v = detailView(tiles(true)[0]);
-      v.info[0] = F(tx::kDtInstalledShortFmt, "0.4.9", "2.1MB"); v.infoCol[0] = draw::kFg; v.info[1] = F(tx::kDtCatalogShortFmt, "0.4.9");
+      inst("0.4.9", "2.1MB", ""); v.info[1] = tx::kDtLatest; v.infoCol[1] = draw::kDim;
       v.items.push_back(mk(tx::kBoot, draw::kGo, true, tx::kBootNoReturn, draw::kWarn));
-      v.items.push_back(mk(tx::kUpdate, draw::kBtn, false, tx::kWhyLatest)); v.items.push_back(mk(tx::kDelete));
+      v.items.push_back(mk(tx::kUpdate, draw::kBtn, false, tx::kWhyLatest));
+      tail(true);
       renderView();
     });
     add("11_confirm_boot", [] {

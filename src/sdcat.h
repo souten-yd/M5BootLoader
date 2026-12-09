@@ -70,6 +70,9 @@ inline int cmpVer(const std::string &a, const std::string &b) {
 // どちらかが無ければ版の文字列で決める（SD の方が新しいときだけ更新）。面に入っていなければ更新ではない（「SD だけ」）
 inline bool needsUpdate(bool installed, const std::string &instSha, const std::string &instVer, const std::string &sdSha, const std::string &sdVer) {
   if (!installed) return false;
+  // SD の版が入っている版より古いなら、入れ替えない（2026-12-09 CoreS3: 目録から入れた 0.4.2 を、SD に残っていた 0.4.0 が
+  // 「SD の新しい版」として起動のたびに上書きし、素材と合わずに止まった）。版が同じなら sha で比べる（作り直し）
+  if (!instVer.empty() && !sdVer.empty() && cmpVer(sdVer, instVer) < 0) return false;
   if (!instSha.empty() && !sdSha.empty()) return instSha != sdSha;
   return cmpVer(sdVer, instVer) > 0;
 }
