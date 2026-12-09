@@ -37,6 +37,7 @@
 #include "instplan.h"
 #include "ptable.h"
 #include "sdcat.h"
+#include "updplan.h"
 #include "sdlock.h"
 #include "sdsync.h"
 #include "selfupd.h"
@@ -99,7 +100,7 @@ int errCount = 0;
 
 M5Canvas cv(&M5.Display);
 enum class Screen { Clock, Home, Detail, Menu, Diag, Setup, Result, Confirm, ConfirmBoot, ConfirmSelf, ConfirmSync } screen = Screen::Clock;
-enum Bid { B_NONE, B_BOOT, B_INSTALL, B_PREV, B_DEL, B_BACK, B_TO_APPS, M_OPEN, M_SETUP, M_REFRESH, M_TIME, M_AUTO, M_DIAG, M_SENDDIAG, M_SDSCAN, R_BOOT, C_DELDO, C_BOOTGO, B_SDBOOT, C_INFO, M_SELF, C_SELFGO, B_SYNC, C_SYNCGO, C_SYNCSKIP, B_ROW0 = 100 };
+enum Bid { B_NONE, B_BOOT, B_INSTALL, B_DEL, B_BACK, B_TO_APPS, M_OPEN, M_SETUP, M_REFRESH, M_TIME, M_AUTO, M_DIAG, M_SENDDIAG, M_SDSCAN, R_BOOT, C_DELDO, C_BOOTGO, C_INFO, M_SELF, C_SELFGO, B_SYNC, C_SYNCGO, C_SYNCSKIP, B_ROW0 = 100 };
 
 using draw::Item;
 using draw::View;
@@ -371,6 +372,10 @@ struct Row {
   const sdcat::App *sd = nullptr;   // マイクロ SD にあるもの（CoreS3）
   bool update = false, blocked = false;
   bool sdUpd = false;         // SD の版が、面に入っている版と違う（新しい）。起動のとき入れ替える
+  updplan::Boot boot = updplan::Boot::None;   // 「起動」の道（updplan.h）
+  updplan::Plan upd;                          // 「アップデート」でやること（updplan.h）
+  String newVer;                              // 手元の区画より新しい版（目録か SD）。無ければ空
+  bool newSd = false;                         // その新しい版は SD にある（false = 目録）
 };
 std::vector<Row> rows;
 
@@ -419,6 +424,25 @@ void buildRows() {
         if (r.act >= 0)
           r.sdUpd = sdcat::needsUpdate(true, ledger::get(ledger::shaKey(slots[r.act].off).c_str()).c_str(), r.ver.c_str(), a.sha256, a.version);
       }
+  // 起動の道とアップデートの中身（最新だけを使う。updplan.h）
+  for (auto &r : rows) {
+    updplan::Input in;
+    in.hasPart = r.act >= 0;
+    if (in.hasPart) {
+      in.partVer = r.ver.c_str();
+      in.partSha = ledger::get(ledger::shaKey(slots[r.act].off).c_str()).c_str();
+    }
+    if (r.sd) { in.hasSd = true; in.sdVer = r.sd->version; in.sdSha = r.sd->sha256; }
+    in.cardPresent = board::kHasSd && sdPresent;
+    if (r.cat && !r.blocked && cfg.ready()) { in.hasCat = true; in.catVer = r.cat->version.c_str(); }
+    r.boot = updplan::bootWay(in);
+    r.upd = updplan::updatePlan(in);
+    // 見出しに出す「新しい版」: 目録・SD のうち区画より新しい方（同じ版の作り直しは SD）
+    bool sdNew = r.sd && (r.act < 0 || r.sdUpd);
+    bool catNew = r.cat && (r.act < 0 || ctl::cmpVer(r.cat->version, r.ver) > 0);
+    if (sdNew && (!catNew || ctl::cmpVer(String(r.sd->version.c_str()), r.cat->version) >= 0)) { r.newVer = r.sd->version.c_str(); r.newSd = true; }
+    else if (catNew) { r.newVer = r.cat->version; r.newSd = false; }
+  }
 }
 Row *findRow(const String &id) {
   for (auto &r : rows)
@@ -904,34 +928,43 @@ View buildView() {
       } else {
         v.info[0] = tx::kDtNotInstalled;
       }
-      String l2 = !r->cat ? String(catalogLoaded ? tx::kDtNoCatalog : tx::kDtCatalogNotRead)
-                          : (SMALL ? tf(tx::kDtCatalogShortFmt, r->cat->version.c_str()) : tf(tx::kDtCatalogFmt, r->cat->version.c_str(), fmtMB(r->cat->size).c_str()));
-      if (r->other >= 0 && !SMALL) l2 += tf(tx::kDtOtherFmt, slots[r->other].ver.c_str());
-      v.info[1] = S(l2);
-      v.infoCol[1] = r->cat && r->update ? C_WARN : C_DIM;
-      bool canInstall = r->cat && r->update && !r->blocked && cfg.ready();
-      // SD の写しが入っている版より古いとき（目録から新しい版を入れた後など）は、「SD から起動」を起動の下へ回し、古い版へ戻すと書く
-      bool sdOlder = r->sd && r->act >= 0 && ctl::cmpVer(String(r->sd->version.c_str()), r->ver) < 0;
-      if (r->sd && !sdOlder) {
-        String sl2 = r->sdUpd ? tf(tx::kSdBootNewFmt, r->sd->version.c_str(), fmtMB(r->sd->size).c_str()) : tf(tx::kSdBootCopyFmt, r->sd->version.c_str());
-        v.items.push_back(mk(tx::kSdBoot, B_SDBOOT, C_GO, true, sl2, C_FG));
+      // 見出しの 2 行目: 区画より新しい版（目録か SD）があればそれ。無ければ最新（目録が未取得ならそう添える）
+      if (r->newVer.length()) {
+        v.info[1] = S(tf(SMALL ? tx::kDtNewerShortFmt : tx::kDtNewerFmt, r->newVer.c_str(), r->newSd ? tx::kDtSrcSd : tx::kDtSrcCat));
+        v.infoCol[1] = C_WARN;
+      } else {
+        v.info[1] = (r->cat || catalogLoaded) ? tx::kDtLatest : tx::kDtLatestNoCat;
+        v.infoCol[1] = C_DIM;
       }
+      // 起動は 1 つ: 手元にある最新（区画と SD の写しの新しい方）で起動する。通信しない（updplan.h）
       String bootL2;
       uint16_t bootCol = C_DIM;
       if (board::kWarnNoShim && r->act >= 0) {
         bool sh = hasShim(r->act);
         bootL2 = sh ? tx::kBootReturns : tx::kBootNoReturn;
-        bootCol = sh ? (r->sd ? C_DIM : C_FG) : C_WARN;
+        bootCol = sh ? C_DIM : C_WARN;
       }
       if (r->sd && r->sd->description.length() && bootL2.isEmpty()) { bootL2 = r->sd->description.c_str(); }
-      if (r->sdUpd) { bootL2 = tx::kBootSdUpdate; bootCol = C_WARN; }
-      v.items.push_back(mk(tx::kBoot, B_BOOT, (r->sd && !sdOlder) ? C_BTN : C_GO, r->act >= 0, bootL2, bootCol));
-      if (sdOlder) v.items.push_back(mk(tx::kSdBootOld, B_SDBOOT, C_BTN, true, tf(tx::kSdBootOldFmt, r->sd->version.c_str()), C_WARN));
-      String why = !r->cat ? (catalogLoaded ? tx::kWhyNoCatalog : tx::kDtCatalogNotRead) : (r->blocked ? tx::kWhyBlocked : (!cfg.ready() ? tx::kWhyNotReady : (!r->update ? tx::kWhyLatest : "")));
-      v.items.push_back(mk(r->act >= 0 ? tx::kUpdate : tx::kInstall, B_INSTALL, C_BTN, canInstall, canInstall ? String("") : why));
-      if (r->other >= 0) v.items.push_back(mk(tf(tx::kBootOtherFmt, slots[r->other].ver.c_str()), B_PREV, failedBoot ? C_DANGER : C_BTN));
+      if (r->boot == updplan::Boot::FromSd) { bootL2 = r->act >= 0 ? tx::kBootSdUpdate : tx::kBootFromSd; bootCol = C_WARN; }
+      v.items.push_back(mk(tx::kBoot, B_BOOT, C_GO, r->boot != updplan::Boot::None, bootL2, bootCol));
+      // アップデートは 1 つ: 古い物だけを新しくする（区画・SD の写し・素材）。何も古くなければ押せない
+      uint64_t av = board::kHasSd ? syncAvailOf(r->id) : 0;
+      bool syncOnly = !r->upd.any() && av > 0 && cfg.ready();
+      bool canUpd = r->upd.any() || syncOnly;
+      String updSub;
+      if (r->upd.part == updplan::PartSrc::Catalog) updSub = tf(r->upd.writeSd ? tx::kUpdSubCatSdFmt : tx::kUpdSubCatFmt, r->newVer.c_str());
+      else if (r->upd.part == updplan::PartSrc::Sd) updSub = tf(tx::kUpdSubSdFmt, r->sd->version.c_str());
+      else if (r->upd.writeSd) updSub = tx::kUpdSubWriteSd;
+      else if (syncOnly) updSub = tf(tx::kSyncAvailFmt, fmtSize(av).c_str());
+      String why;
+      if (!canUpd) {
+        if (r->cat && r->blocked) why = tx::kWhyBlocked;
+        else if (r->cat && r->update && !cfg.ready()) why = tx::kWhyNotReady;
+        else if (!r->cat && r->act < 0 && !r->sd) why = catalogLoaded ? tx::kWhyNoCatalog : tx::kDtCatalogNotRead;
+        else why = tx::kWhyLatest;
+      }
+      v.items.push_back(mk(r->act >= 0 ? tx::kUpdate : tx::kInstall, B_INSTALL, C_BTN, canUpd, canUpd ? updSub : why, canUpd ? C_WARN : C_DIM));
       if (board::kHasSd) {   // 素材（SD）の更新。手で行う入口（インストール・起動のときも自動で聞く）
-        uint64_t av = syncAvailOf(r->id);
         v.items.push_back(mk(tx::kSyncItem, B_SYNC, C_BTN, cfg.ready(), !cfg.ready() ? String(tx::kWhyNotReady) : (av ? tf(tx::kSyncAvailFmt, fmtSize(av).c_str()) : String(tx::kSyncItemSub)),
                              av ? C_WARN : C_DIM));
       }
@@ -1481,6 +1514,9 @@ void compactResumeOnBoot() {
   for (;;) {}
 }
 
+String wsdId;   // 目録から入れた後、続けて SD の写しも書くアプリ（RAM。区画表を書き直して再起動するときは台帳 "wsd" へ移す）
+String writeSdCopy(const String &id);
+void rescanSd();
 void runInstall(const InstallReq &q) {
   const String &id = q.id;
   String why = batteryRefusal();
@@ -1561,9 +1597,15 @@ void runInstall(const InstallReq &q) {
     ledger::touch(plan.off);
     setAct(id, plan.off);   // 起動先はこの区画
     pendingBoot = (int)plan.off;
-    setResult(true, tx::kResInstalled, tf(tx::kResInstalledFmt, q.name.c_str(), q.version.c_str(), hex6(plan.off).c_str()));
+    String resText = tf(tx::kResInstalledFmt, q.name.c_str(), q.version.c_str(), hex6(plan.off).c_str());
     if (!q.fromSd()) { sendDiag(); ctl::wifiOff(); }
     scanSlots();
+    if (!q.fromSd() && wsdId == id && board::kHasSd) {   // 目録から入れた直後: SD の写しも新しくする（入れるのに失敗したら SD は触らない）
+      wsdId = "";
+      String e = writeSdCopy(id);
+      resText += e.isEmpty() ? String(tx::kResSdCopyAlso) : tf(tx::kResSdCopyFailNoteFmt, e.c_str());
+    }
+    setResult(true, tx::kResInstalled, resText);
     if (q.bootAfter) {
       int k = slotByOff(plan.off);
       if (k >= 0) launchSlot(k);   // shim の無いアプリは確認の画面へ（noreturn のときは戻らない）
@@ -1581,6 +1623,7 @@ void runInstall(const InstallReq &q) {
   ledger::put("pend", id + "|" + q.version + "|" + String((uint32_t)plan.off) + "|" + String(plan.removesOld ? (uint32_t)plan.oldOff : 0u) + "|");
   ledger::put("res", String("1|") + tx::kResInstalled + "|" + tf(tx::kResInstalledFmt, q.name.c_str(), q.version.c_str(), hex6(plan.off).c_str()) + (evicted.length() ? tf(tx::kResEvictedFmt, evicted.c_str()) : String("")) + "|" + String((uint32_t)plan.off));
   if (q.bootAfter) ledger::put("bga", id);   // 再起動したら、そのまま起動する
+  if (!q.fromSd() && wsdId == id) { ledger::put("wsd", id); wsdId = ""; }   // 再起動の後、SD の写しも新しくする
   if (!applyTable(cur, plan.next, true)) {
     ledger::remove("pend");
     ledger::remove("res");
@@ -1853,6 +1896,116 @@ void sdBoot(const String &id, bool bootAfter = true) {
   free(buf);
 }
 #endif
+
+// ------------------------------------------------------------ アップデート（1 つのボタン・古い物だけを新しくする。updplan.h）
+// 区画が古い → 目録から入れる（続けて素材の同期を尋ねる）か SD から写す。SD の写しが古い・無い → 区画の像で書き直す（CoreS3）。
+#if !defined(BOARD_CORES3)
+String writeSdCopy(const String &) { return ""; }
+#else
+// 区画の像を /apps/<id>/app.bin へ書き、app.json（name・version・sha256。description・icon・color は残す）を書き直す。
+// 一時名（.part）へ書く → 読み戻して sha256 を照合 → 改名。失敗したら元の SD の中身は変えない。成功なら空、失敗は理由
+String writeSdCopy(const String &id) {
+  buildRows();
+  int act = actSlot(id);
+  if (act < 0 || !sdstore::begin()) return act < 0 ? "本体にありません" : "SD カードを読めません";
+  const Slot s = slots[act];
+  uint32_t len = s.imgLen;
+  if (len < sdcat::kMinImage || len > s.size) return "アプリの大きさが読めません";
+  const std::string bin = sdcat::binPath(id.c_str()), js = sdcat::jsonPath(id.c_str());
+  const std::string binPart = bin + ".part", jsPart = js + ".part";
+  String name = nameOfId(id);
+  if (Row *r = findRow(id)) name = r->name;
+  // 空きの確認（元の app.bin は改名まで残る）
+  {
+    sdlock::Guard g;
+    uint64_t freeB = SD.totalBytes() - SD.usedBytes();
+    if (freeB < (uint64_t)len + 262144) return "SD の空きが足りません";
+  }
+  showProgress(tx::kPgSdCopy, name, 0);
+  String err;
+  String sha;
+  File f;
+  { sdlock::Guard g; sdfile::mkdirs(bin); SD.remove(binPart.c_str()); f = SD.open(binPart.c_str(), FILE_WRITE); }
+  if (!f) return "SD に書けません";
+  uint8_t *buf = (uint8_t *)malloc(16384);
+  if (!buf) { sdlock::Guard g; f.close(); SD.remove(binPart.c_str()); return "メモリが足りません"; }
+  mbedtls_sha256_context c;
+  mbedtls_sha256_init(&c);
+  mbedtls_sha256_starts(&c, 0);
+  uint32_t lastDraw = millis();
+  for (uint32_t p = 0; p < len && err.isEmpty(); p += 16384) {
+    size_t n = min((uint32_t)16384, len - p);
+    if (!ptflash::rawRead(s.off + p, buf, n)) { err = "本体の読み出しに失敗しました"; break; }
+    mbedtls_sha256_update(&c, buf, n);
+    { sdlock::Guard g; if (f.write(buf, n) != n) err = "SD に書けません"; }
+    if (millis() - lastDraw >= 500) { lastDraw = millis(); showProgress(tx::kPgSdCopy, name, (float)p / len * 0.8f); }   // 描くときは SD を使っていない（ロックの外）
+  }
+  uint8_t d[32];
+  mbedtls_sha256_finish(&c, d);
+  mbedtls_sha256_free(&c);
+  free(buf);
+  { sdlock::Guard g; f.close(); }
+  if (err.isEmpty()) sha = installer::hex(d);
+  if (err.isEmpty()) {   // 書いた物を読み戻して照合する（SD の書き損じを拾う）
+    showProgress(tx::kPgSdVerify, name, 0.8f);
+    uint32_t sz = 0;
+    String back = sdfile::sha256(binPart, sz);
+    if (sz != len || back != sha) err = "SD の写しが照合できません";
+  }
+  if (err.isEmpty()) {   // app.json を一時名へ（既存の項目は残す）
+    JsonDocument doc;
+    { sdlock::Guard g; File jf = SD.open(js.c_str()); if (jf) { deserializeJson(doc, jf); jf.close(); } }
+    if (!doc["name"].is<const char *>() || String(doc["name"].as<const char *>()).isEmpty()) doc["name"] = name.c_str();
+    doc["version"] = s.ver.c_str();
+    doc["sha256"] = sha.c_str();
+    sdlock::Guard g;
+    SD.remove(jsPart.c_str());
+    File jf = SD.open(jsPart.c_str(), FILE_WRITE);
+    if (!jf) err = "SD に書けません";
+    else {
+      if (serializeJson(doc, jf) == 0) err = "SD に書けません";
+      jf.close();
+    }
+  }
+  if (err.isEmpty()) {   // 改名（app.bin → app.json の順。間で切れても、版の古い app.json は「区画のほうが新しい」と読まれ、SD の写しで上書きしない）
+    sdlock::Guard g;
+    SD.remove(bin.c_str());
+    if (!SD.rename(binPart.c_str(), bin.c_str())) err = "SD の写しを置けません";
+    else {
+      SD.remove(js.c_str());
+      if (!SD.rename(jsPart.c_str(), js.c_str())) err = "SD の写しを置けません";
+    }
+  }
+  if (!err.isEmpty()) { sdlock::Guard g; SD.remove(binPart.c_str()); SD.remove(jsPart.c_str()); }
+  else ledger::put(ledger::shaKey(s.off).c_str(), sha);   // 区画と SD の写しは同じ像。台帳の sha256 もそろえる（次から「SD が新しい」と見ない）
+  rescanSd();
+  lastInstallMsg = err.isEmpty() ? String("sdcopy ") + id + " " + s.ver : "sdcopy failed " + id + ": " + err;
+  if (!err.isEmpty()) logErr(lastInstallMsg);
+  return err;
+}
+#endif
+
+void updateApp(const String &id) {
+  buildRows();
+  Row *r = findRow(id);
+  if (!r) return;
+  updplan::Plan pl = r->upd;
+  wsdId = "";
+  if (pl.part == updplan::PartSrc::Catalog) {
+    if (pl.writeSd) wsdId = id;   // 入れ終わったら、続けて SD の写しも新しくする（runInstall の中）
+    installApp(id);
+  } else if (pl.part == updplan::PartSrc::Sd) {
+    sdBoot(id, false);   // SD から本体へ写すだけ（起動しない）
+  } else if (pl.writeSd) {
+    String err = writeSdCopy(id);
+    if (err.isEmpty()) setResult(true, tx::kResSdCopyTitle, tf(tx::kResSdCopiedFmt, nameOfId(id).c_str(), slots[actSlot(id)].ver.c_str()));
+    else setResult(false, tx::kResSdCopyFailed, err);
+    pendingBoot = -1;
+    go(Screen::Result);
+  } else {
+    syncManual(id);   // 素材だけ古い
+  }
+}
 
 void removeApp(const String &id) {
   String why = batteryRefusal();
@@ -2265,13 +2418,12 @@ void dispatch(int id) {
     case B_TO_APPS: if (sdPresent) rescanSd(); go(Screen::Home); break;   // カードが入っていたときだけ読み直す（無いときは画面のちらつきを避ける。入れたら メニュー > SD カードを再読み込み）
     case M_OPEN: setNotice(""); go(Screen::Menu); break;
     case B_BOOT:
-      if (r && r->act >= 0) {
-        if (r->sdUpd && board::kHasSd) sdBoot(r->id);   // SD に新しい版がある: 起動のとき入れ替える
-        else launchSlot(r->act);
+      // 起動は 1 つ: 手元の最新で（SD の方が新しいときだけ SD から本体へ写す。それ以外は本体のまま・SD は書かない）
+      if (r) {
+        if (r->boot == updplan::Boot::FromSd && board::kHasSd) sdBoot(r->id);
+        else if (r->act >= 0) launchSlot(r->act);
       }
       break;
-    case B_PREV: if (r && r->other >= 0) launchSlot(r->other); break;
-    case B_SDBOOT: sdBoot(detailId); break;
     case B_SYNC: syncManual(detailId); break;
     case C_SYNCGO: syncGo(); break;
     case C_SYNCSKIP: ctl::wifiOff(); launchSlot(sy.slot, false); break;
@@ -2281,7 +2433,7 @@ void dispatch(int id) {
         bootSlot(bootTarget);
       }
       break;
-    case B_INSTALL: if (r) { String i2 = r->id; installApp(i2); if (screen == Screen::Detail) redraw(); } break;
+    case B_INSTALL: if (r) { String i2 = r->id; updateApp(i2); if (screen == Screen::Detail) redraw(); } break;
     case B_DEL: go(Screen::Confirm); break;   // 削除は確認の画面を挟む（既定のフォーカスは「キャンセル」）
     case C_DELDO: removeApp(detailId); break;
     case M_SETUP: go(Screen::Setup); break;
@@ -2868,6 +3020,17 @@ void setup() {
   scanSlots();
   restoreClockFromRtc();
   maybeMigrate();   // 旧版の表なら、ここで区画表を書き換えて再起動する（戻らない）
+  String wsdNote;   // 目録から入れて再起動した後の、SD の写し（区画表を書き直す入れ方のとき）
+  {
+    String wsd = ledger::get("wsd");
+    if (wsd.length()) {
+      ledger::remove("wsd");
+      if (board::kHasSd && actSlot(wsd) >= 0) {
+        String e = writeSdCopy(wsd);
+        wsdNote = e.isEmpty() ? String(tx::kResSdCopyAlso) : tf(tx::kResSdCopyFailNoteFmt, e.c_str());
+      }
+    }
+  }
   String bga = ledger::get("bga");   // 区画表を書き換えて再起動した後、入れたアプリをそのまま起動する印（SD の「入れて起動」）
   if (bga.length()) {
     ledger::remove("bga");
@@ -2887,7 +3050,7 @@ void setup() {
       rescanSd();
       buildRows();
       Row *r = findRow(slots[autoSlot].id);
-      if (r && r->sdUpd) {
+      if (r && r->boot == updplan::Boot::FromSd) {
         sdBoot(r->id);
         if (screen == Screen::Result || screen == Screen::ConfirmBoot) return;   // 入れ替えに失敗した・戻れないアプリの確認
       }
@@ -2902,7 +3065,7 @@ void setup() {
     if (a >= 0 && b2 > a && c2 > b2) {
       pendingBoot = res.substring(c2 + 1).toInt();
       if (slotByOff(pendingBoot) < 0) pendingBoot = -1;
-      setResult(res.substring(0, a) == "1", res.substring(a + 1, b2), res.substring(b2 + 1, c2));
+      setResult(res.substring(0, a) == "1", res.substring(a + 1, b2), res.substring(b2 + 1, c2) + wsdNote);
       go(Screen::Result);
       return;
     }
