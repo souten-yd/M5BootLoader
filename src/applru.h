@@ -18,9 +18,9 @@ struct Cand {
 // binSize の像を入れるために空ける区画（古い順）を victims に入れる。
 // 返り値: true = 空ける必要なし（victims は空）または空ければ入る / false = 空けても入らない（victims は空）
 // oldOff: 更新するアプリの今の区画（planInstall が自分で外すので、空ける対象にしない。無ければ -1）
-inline bool chooseVictims(const ptable::Layout &l, int64_t oldOff, uint32_t binSize, std::vector<Cand> cands, std::vector<uint32_t> &victims) {
+inline bool chooseVictims(const ptable::Layout &l, int64_t oldOff, uint32_t binSize, std::vector<Cand> cands, std::vector<uint32_t> &victims, int pct = ptable::kMarginPct) {
   victims.clear();
-  if (ptable::planInstall(l, oldOff, binSize).kind != ptable::Kind::Failed) return true;
+  if (ptable::planInstall(l, oldOff, binSize, pct).kind != ptable::Kind::Failed) return true;
   cands.erase(std::remove_if(cands.begin(), cands.end(), [&](const Cand &c) { return !c.backed || (int64_t)c.off == oldOff; }), cands.end());
   std::stable_sort(cands.begin(), cands.end(), [](const Cand &a, const Cand &b) { return a.used < b.used; });
   ptable::Layout cur = l;
@@ -28,13 +28,13 @@ inline bool chooseVictims(const ptable::Layout &l, int64_t oldOff, uint32_t binS
   for (auto &c : cands) {
     cur = ptable::withoutApp(cur, c.off);
     picked.push_back(c.off);
-    if (ptable::planInstall(cur, oldOff, binSize).kind != ptable::Kind::Failed) {
+    if (ptable::planInstall(cur, oldOff, binSize, pct).kind != ptable::Kind::Failed) {
       // 無駄に空けない: 後から選んだものを戻しても入るなら戻す（大きい区画 1 つで足りたとき、先に空けた小さい区画を残す）
       for (size_t i = 0; i + 1 < picked.size();) {
         ptable::Layout t = l;
         for (size_t k = 0; k < picked.size(); k++)
           if (k != i) t = ptable::withoutApp(t, picked[k]);
-        if (ptable::planInstall(t, oldOff, binSize).kind != ptable::Kind::Failed) picked.erase(picked.begin() + i);
+        if (ptable::planInstall(t, oldOff, binSize, pct).kind != ptable::Kind::Failed) picked.erase(picked.begin() + i);
         else i++;
       }
       victims = picked;

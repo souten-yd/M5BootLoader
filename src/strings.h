@@ -34,6 +34,7 @@ constexpr const char *kCharging = "充電中";
 constexpr const char *kDateFmt = "%d月%d日（%s）";
 constexpr const char *kWeekdays[] = {"日", "月", "火", "水", "木", "金", "土"};
 constexpr const char *kFailedUnconfirmed = "前回の起動を確認できませんでした";
+constexpr const char *kFailedCompact = "アプリの詰め直しが途中です";
 constexpr const char *kFailedCrashFmt = "前回は異常終了しました（%s）";
 
 // ---- ホーム（アイコン）の状態の 1 行
@@ -137,6 +138,15 @@ constexpr const char *kResInstalledFmt = "%s v%s（%s）";
 constexpr const char *kResEvictedFmt = " 空きを作るため、%s を本体から外しました（SD から戻せます）。";
 constexpr const char *kResTableFailed = "区画表を更新できませんでした。もう一度お試しください。";
 constexpr const char *kBootNow = "今すぐ起動";
+// ---- アプリの詰め直し（空きが細切れで入らないとき。アプリを先頭側へ寄せて、連続した空きを作る）
+constexpr const char *kResCompacted = "空きをまとめました";
+constexpr const char *kResCompactedFmt = "%s を動かして、空きをまとめました。%s";
+constexpr const char *kResCompactResumed = "途中で止まっていた空きのまとめを、終わらせました。";
+constexpr const char *kResCompactFailed = "空きをまとめられません";
+constexpr const char *kResCompactFailedText = "途中で止まりました。入っているアプリは無事です。もう一度お試しください。";
+constexpr const char *kThenInstall = "もう一度インストールしてください。";
+constexpr const char *kThenSelf = "もう一度ランチャーのアップデートをしてください。";
+constexpr const char *kThenAgain = "";
 
 // ---- 入らないときの説明
 constexpr const char *kNsNeedFmt = "%s には %s 必要です。";
@@ -150,6 +160,8 @@ constexpr const char *kNsUnknownApp = "名前のないアプリ";
 // ---- 進み具合
 constexpr const char *kPgInstall = "インストール中";
 constexpr const char *kPgKeepPower = "電源を切らないでください";
+constexpr const char *kPgCompact = "アプリを詰め直しています";
+constexpr const char *kPgCompactFmt = "%d / %d  %s";
 constexpr const char *kPgWifi = "Wi-Fi に接続中";
 constexpr const char *kPgCatalog = "アプリ一覧を取得中";
 constexpr const char *kPgSdRead = "SD カードを読み込み中";
