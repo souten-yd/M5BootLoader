@@ -25,7 +25,7 @@
    **方針（2026-12-08 利用者の決定）: StopWatch は Wi-Fi で少しずつ読み込む形（アプリが HTTP で取る）。CoreS3 は SD カードに全データを取り込む形。** StopWatch に SD の同期は入れない。CoreS3 では、目録（ControlDeck）からアプリをインストール・アップデートするとき、そのアプリに素材の目録（`data-index`）があれば、続けて素材の全部を SD へ取り込む（確認の画面にプログラムと素材を合わせた大きさと見込みの時間を出す）。アプリの詳細の「素材を更新」は手で行う入口。起動のとき、素材の目録の rev が記録と違えば「更新してから起動／このまま起動」を出す（Wi-Fi が無い・目録が取れないときは何も出さずに起動する）。
 
    **どの道を使うかは自動で決まる。利用者は何も設定しない。** ランチャーが起動の直前に「今の環境」（SD が読めたか・通信できる設定か）をアプリへ渡し、shim の共通の部品（`shim/launcher_assets.h`）が、SD → ストリーミング → 本体の順に試す。アプリは `launcher::assets::begin(...)` と `launcher::assets::read(...)` を呼ぶだけで、素材がどこから来たかを知らなくてよい。**どの道でも取れないときは本体（基本の素材）に落ちて、止まらずに動き続ける。**
-3. **ランチャーの shim を入れる**（`shim/` の `launcher_shim.h`・`launcher_assets.h` と、それが読む `launcher_env.h`・`launcher_chain.h`・`launcher_plan.h`・`launcher_wifi.h` を全部アプリへ写す）。`setup()` の最初で `launcher::begin("<id>", 版)`、30 秒ほど動いたら `launcher::confirm()`、戻る操作は `launcher::back()`。
+3. **ランチャーの shim を入れる**（`shim/` の `launcher_shim.h`・`launcher_assets.h` と、それが読む `launcher_env.h`・`launcher_chain.h`・`launcher_plan.h`・`launcher_wifi.h` を全部アプリへ写す。タッチの補正を使うなら `launcher_touch.h` も。2.2）。`setup()` の最初で `launcher::begin("<id>", 版)`、30 秒ほど動いたら `launcher::confirm()`、戻る操作は `launcher::back()`。
 4. **自分の OTA（`Update`）を持たない。** 更新はランチャー（目録・SD）が行う。
 5. **`pio run -t upload` は使わない。** 実機へ書く前に [rules.md](rules.md) を読む。
 6. **大きさ**: 像は 64KB 以上 4MB 以下（ControlDeck の目録の上限）。それより大きい素材は、本体に埋め込まず SD かストリーミングへ回す。
@@ -66,6 +66,21 @@ StopWatch の BMI270 は、画面に対して時計回りに 90 度回った向�
 - CoreS3 では呼ばない（M5Unified が正しく直している）。
 - 自分で式を書いて直さない。軸の変換は上の 1 行に任せ、二重に直さない。
 - 傾きを使うアプリは、12 時を上・3 時を上の 2 つの持ち方で値を確かめる（6 章）。
+
+### 2.2 タッチの補正（ランチャーが保存した値を使う）
+
+利用者がランチャーの「メニュー > タッチの補正」で合わせた値（NVS `cdtouch`）を、アプリも同じに使う。`shim/launcher_touch.h`（読み取り専用。アプリは書かない）を `launcher_shim.h` と同じ所へ写し、**M5.Touch の座標を判定に使う直前に `launcher::touchFix(x, y)`** をかける。
+
+```cpp
+#include "launcher_touch.h"
+auto t = M5.Touch.getDetail();
+int x = t.x, y = t.y;
+launcher::touchFix(x, y);   // 補正なしなら何もしない。かけたら画面の範囲へ丸める
+```
+
+- 値が壊れている（倍率が 0.5〜2 の外・ずれが ±160px 以上）ときは捨てて補正なし（恒等）として扱う。
+- 補正が無い・古いランチャーでは何も変わらない（そのまま動く）。`launcher::touchCal()` で値（`set` が false なら補正なし）を読める（初回だけ NVS・以後はキャッシュ）。
+- 両機種で同じ呼び方（丸い StopWatch は特に下の端でずれやすい）。自分で補正の式を足さない（二重に補正しない）。
 
 詳しい配線・電源は ChaosWatch の `docs/HARDWARE.md` が詳しい（StopWatch の画面の電源・音の電源の入れ方など）。
 

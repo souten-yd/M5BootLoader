@@ -8,6 +8,7 @@
 #pragma once
 #include <M5Unified.h>
 #include "ui.h"
+#include "touchstore.h"
 
 namespace inputm5 {
 
@@ -24,7 +25,8 @@ struct Reader {
   // M5.update() の後に呼ぶ。anyHeld = 何かを押している（消灯・減光の判定に使う）
   ui::Input poll(uint32_t now, bool awake, bool &anyHeld) {
     ui::Input in;
-    auto t = M5.Touch.getDetail();
+    auto t = M5.Touch.getDetail();   // 写し（座標に補正をかけるため）
+    { int fx = t.x, fy = t.y; touchstore::fix(fx, fy, ui::kStopWatch.w, ui::kStopWatch.h); t.x = fx; t.y = fy; }
     ui::BtnEv ea = a.update(now, M5.BtnA.isPressed());
     ui::BtnEv eb = b.update(now, M5.BtnB.isPressed());
     if (!awake) { a.swallowCurrent(); b.swallowCurrent(); }

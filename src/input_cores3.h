@@ -11,6 +11,7 @@
 #pragma once
 #include <M5Unified.h>
 #include "ui.h"
+#include "touchstore.h"
 
 namespace inputcores3 {
 
@@ -34,7 +35,8 @@ struct Reader {
   ui::Input poll(uint32_t now, bool awake, bool &anyHeld) {
     ui::Input in;
     const ui::Board &B = ui::kCoreS3;
-    auto t = M5.Touch.getDetail();
+    auto t = M5.Touch.getDetail();   // 写し（座標に補正をかけるため）
+    { int fx = t.x, fy = t.y; touchstore::fix(fx, fy, B.w, B.h); t.x = fx; t.y = fy; }
     anyHeld = t.isPressed();
     if (t.wasPressed()) {
       down = true; scrolling = false; repeated = false;

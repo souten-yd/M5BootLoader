@@ -108,7 +108,39 @@ constexpr const char *kMenuTime = "時刻を合わせる";
 constexpr const char *kMenuAutoOn = "自動起動  オン";
 constexpr const char *kMenuAutoOff = "自動起動  オフ";
 constexpr const char *kMenuSdScan = "SD カードを再読み込み";
+constexpr const char *kMenuTouch = "タッチの補正";
+constexpr const char *kMenuTouchOn = "補正あり";
+constexpr const char *kMenuTouchOff = "補正なし";
 constexpr const char *kMenuDiag = "診断・空き容量";
+
+// ---- タッチの補正（design.md 22 章）
+constexpr const char *kTcTitle = "タッチの補正";
+constexpr const char *kTcHow = "押す位置がずれるとき";
+constexpr const char *kTcHowSub = "5 つの印を順に押します";
+constexpr const char *kTcStart = "補正を始める";
+constexpr const char *kTcReset = "初期値に戻す";
+constexpr const char *kTcResetSub = "補正をやめます";
+constexpr const char *kTcNowOn = "今は補正あり";
+constexpr const char *kTcNowOff = "今は補正なし";
+constexpr const char *kTcPrompt = "印の中心を押す";
+constexpr const char *kTcStepFmt = "%d / %d";
+constexpr const char *kTcCancelKeys = "ボタンでやめる";
+constexpr const char *kTcCancelTouch = "やめる";
+constexpr const char *kTcResultTitle = "補正の結果";
+constexpr const char *kTcBeforeFmt = "補正の前  ずれ %.1f px";
+constexpr const char *kTcAfterFmt = "補正の後  ずれ %.1f px";
+constexpr const char *kTcSave = "保存する";
+constexpr const char *kTcAgain = "やり直す";
+constexpr const char *kTcQuit = "やめる";
+constexpr const char *kTcFailTitle = "補正できませんでした";
+constexpr const char *kTcFailFar = "押した位置が印から遠すぎます。印の中心を押してください";
+constexpr const char *kTcFailScale = "押した位置の広がりが不自然です。もう一度やり直してください";
+constexpr const char *kTcFailShift = "補正が大きすぎます。もう一度やり直してください";
+constexpr const char *kTcFailDegenerate = "押した位置が足りません。もう一度やり直してください";
+constexpr const char *kNtTcSaved = "補正を保存しました";
+constexpr const char *kNtTcSaveFail = "補正を保存できませんでした";
+constexpr const char *kNtTcCleared = "補正を初期値に戻しました";
+constexpr const char *kNtTcQuit = "補正をやめました";
 
 // ---- 診断
 constexpr const char *kDiagTitle = "診断";
