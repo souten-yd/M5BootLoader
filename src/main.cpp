@@ -1465,7 +1465,12 @@ void compactResumeOnBoot() {
   CompactEnv env;
   compact::Resume r = compact::resume(env);
   if (r == compact::Resume::None) return;
-  if (r == compact::Resume::Failed) { logErr("compact: 続きに失敗しました（次の起動でやり直します）"); return; }
+  if (r == compact::Resume::Failed) {   // 移しかけのアプリを自動で起動しない（重なる移動では元が壊れている）。手で選ぶ・次の起動でやり直す
+    logErr("compact: 続きに失敗しました（次の起動でやり直します）");
+    failedBoot = true;
+    failedReason = tx::kFailedCompact;
+    return;
+  }
   ledger::put("res", String("1|") + tx::kResCompacted + "|" + tx::kResCompactResumed + "|-1");
   ptflash::eraseOtadata();
   delay(300);
@@ -2864,7 +2869,7 @@ void setup() {
   if (bga.length()) {
     ledger::remove("bga");
     int k = actSlot(bga);
-    if (k >= 0 && slots[k].valid && !ledger::lastBootFailed()) { launchSlot(k); if (screen == Screen::ConfirmBoot) return; }
+    if (k >= 0 && slots[k].valid && !failedBoot && !ledger::lastBootFailed()) { launchSlot(k); if (screen == Screen::ConfirmBoot) return; }
   }
   bool stayFlag = ledger::takeFlag("stay");
   bool reqFlag = ledger::takeFlag("req");

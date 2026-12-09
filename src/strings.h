@@ -34,6 +34,7 @@ constexpr const char *kCharging = "充電中";
 constexpr const char *kDateFmt = "%d月%d日（%s）";
 constexpr const char *kWeekdays[] = {"日", "月", "火", "水", "木", "金", "土"};
 constexpr const char *kFailedUnconfirmed = "前回の起動を確認できませんでした";
+constexpr const char *kFailedCompact = "アプリの詰め直しが途中です";
 constexpr const char *kFailedCrashFmt = "前回は異常終了しました（%s）";
 
 // ---- ホーム（アイコン）の状態の 1 行
