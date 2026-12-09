@@ -904,13 +904,15 @@ View buildView() {
       } else {
         v.info[0] = tx::kDtNotInstalled;
       }
-      String l2 = !r->cat ? String(tx::kDtNoCatalog)
+      String l2 = !r->cat ? String(catalogLoaded ? tx::kDtNoCatalog : tx::kDtCatalogNotRead)
                           : (SMALL ? tf(tx::kDtCatalogShortFmt, r->cat->version.c_str()) : tf(tx::kDtCatalogFmt, r->cat->version.c_str(), fmtMB(r->cat->size).c_str()));
       if (r->other >= 0 && !SMALL) l2 += tf(tx::kDtOtherFmt, slots[r->other].ver.c_str());
       v.info[1] = S(l2);
       v.infoCol[1] = r->cat && r->update ? C_WARN : C_DIM;
       bool canInstall = r->cat && r->update && !r->blocked && cfg.ready();
-      if (r->sd) {
+      // SD の写しが入っている版より古いとき（目録から新しい版を入れた後など）は、「SD から起動」を起動の下へ回し、古い版へ戻すと書く
+      bool sdOlder = r->sd && r->act >= 0 && ctl::cmpVer(String(r->sd->version.c_str()), r->ver) < 0;
+      if (r->sd && !sdOlder) {
         String sl2 = r->sdUpd ? tf(tx::kSdBootNewFmt, r->sd->version.c_str(), fmtMB(r->sd->size).c_str()) : tf(tx::kSdBootCopyFmt, r->sd->version.c_str());
         v.items.push_back(mk(tx::kSdBoot, B_SDBOOT, C_GO, true, sl2, C_FG));
       }
@@ -923,8 +925,9 @@ View buildView() {
       }
       if (r->sd && r->sd->description.length() && bootL2.isEmpty()) { bootL2 = r->sd->description.c_str(); }
       if (r->sdUpd) { bootL2 = tx::kBootSdUpdate; bootCol = C_WARN; }
-      v.items.push_back(mk(tx::kBoot, B_BOOT, r->sd ? C_BTN : C_GO, r->act >= 0, bootL2, bootCol));
-      String why = !r->cat ? tx::kWhyNoCatalog : (r->blocked ? tx::kWhyBlocked : (!cfg.ready() ? tx::kWhyNotReady : (!r->update ? tx::kWhyLatest : "")));
+      v.items.push_back(mk(tx::kBoot, B_BOOT, (r->sd && !sdOlder) ? C_BTN : C_GO, r->act >= 0, bootL2, bootCol));
+      if (sdOlder) v.items.push_back(mk(tx::kSdBootOld, B_SDBOOT, C_BTN, true, tf(tx::kSdBootOldFmt, r->sd->version.c_str()), C_WARN));
+      String why = !r->cat ? (catalogLoaded ? tx::kWhyNoCatalog : tx::kDtCatalogNotRead) : (r->blocked ? tx::kWhyBlocked : (!cfg.ready() ? tx::kWhyNotReady : (!r->update ? tx::kWhyLatest : "")));
       v.items.push_back(mk(r->act >= 0 ? tx::kUpdate : tx::kInstall, B_INSTALL, C_BTN, canInstall, canInstall ? String("") : why));
       if (r->other >= 0) v.items.push_back(mk(tf(tx::kBootOtherFmt, slots[r->other].ver.c_str()), B_PREV, failedBoot ? C_DANGER : C_BTN));
       if (board::kHasSd) {   // 素材（SD）の更新。手で行う入口（インストール・起動のときも自動で聞く）

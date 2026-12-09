@@ -36,6 +36,8 @@ int main() {
   CHECK(needsUpdate(true, "", "1.0", b, "1.1"));                      // 面の sha256 が無ければ版で比べる
   CHECK(!needsUpdate(true, "", "1.1", b, "1.0") && !needsUpdate(true, "", "1.0", b, "1.0"));
   CHECK(needsUpdate(true, a, "1.0", "", "1.1") && !needsUpdate(true, a, "1.0", "", "1.0"));   // SD に sha256 が無ければ版で
+  CHECK(!needsUpdate(true, a, "0.4.2", b, "0.4.0"));                  // SD の版が古ければ、sha が違っても入れ替えない（2026-12-09 CoreS3）
+  CHECK(needsUpdate(true, a, "0.4.0", b, "0.4.2"));                   // SD の版が新しければ入れ替える
 
   SECTION("アイコン（base64 の 32×32 RGB565）");
   {

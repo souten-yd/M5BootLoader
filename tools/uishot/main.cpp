@@ -174,6 +174,14 @@ static std::vector<Scene> scenes() {
       v.items.push_back(mk(tx::kUpdate, draw::kBtn, false, tx::kWhyNoCatalog)); v.items.push_back(mk(tx::kDelete));
       renderView();
     });
+    add("09b_detail_sd_older", [] {   // SD の写しが入っている版より古い（目録から新しい版を入れた後）
+      v = detailView(tiles(true)[2]);
+      v.info[0] = F(tx::kDtInstalledShortFmt, "0.4.2", "1.9MB"); v.infoCol[0] = draw::kFg; v.info[1] = tx::kDtCatalogNotRead;
+      v.items.push_back(mk(tx::kBoot, draw::kGo, true));
+      v.items.push_back(mk(tx::kSdBootOld, draw::kBtn, true, F(tx::kSdBootOldFmt, "0.4.0"), draw::kWarn));
+      v.items.push_back(mk(tx::kUpdate, draw::kBtn, false, tx::kDtCatalogNotRead)); v.items.push_back(mk(tx::kDelete));
+      renderView();
+    });
     add("10_detail_noshim", [] {
       v = detailView(tiles(true)[0]);
       v.info[0] = F(tx::kDtInstalledShortFmt, "0.4.9", "2.1MB"); v.infoCol[0] = draw::kFg; v.info[1] = F(tx::kDtCatalogShortFmt, "0.4.9");

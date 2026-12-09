@@ -407,6 +407,8 @@ coredump data coredump 0xFF0000 0x10000  ← 今のまま
 - **面が足りないとき（LRU）**: 台帳 `u<offset>`（起動・入れたときの通し番号 `seq`）で最後に使った順を持ち、**SD に元があるアプリの区画だけ**を古い順に、入る所まで最小限空ける（`src/applru.h`・host 試験 `test_applru`）。SD に元が無い（ソースの無いコンパニオンなど）アプリは動かさない。空けた名前は結果の画面に出す。区画表の作り直しは既存の `ptable`（64KB 境界・最大 16 面・md5 行）のまま、nvs・otadata・ランチャー・coredump は動かさない。台帳の既存のキー（`p<offset>`・`O_<id>`・`lastoff`・`pend`・`res`）は互換のまま、`h<offset>`・`u<offset>`・`seq` を足した。
 - 注意: 空ける区画のうち、新しい像の書き先に重なるものは書き始めで壊れる（失敗しても元の表のまま・SD から戻せる）。
 
+- **SD の写しが古いとき（2026-12-09・0.5.2）**: 目録から新しい版（例 ChaosHead 0.4.2）を入れても、SD の `/apps/<id>` の写しは古いまま（目録の導入は SD へ書かない）。`sdcat::needsUpdate` が sha の違いだけで「SD の新しい版」と判定していたため、「起動」も「SD から起動」も SD の古い版（0.4.0）で上書きし、素材（0.4.2）と合わずに止まった（実機 CoreS3）。直し: SD の版が入っている版より**古ければ入れ替えない**（版が同じなら sha で比べる）。詳細では「SD の古い版で起動」を起動の下へ回し、「古い v… に戻して起動」と書く。目録をまだ読んでいないときは「配信されていません」ではなく「目録は未取得」。残り: 目録から入れたとき SD の写しも新しくする（未実装）。
+
 ### 15.2 USB の方式の調べ（実装の前の調査）— **USB ストレージは 2026-12-06 に廃止（16 章）。調べの記録として残す**
 MSC（USB ストレージ）は TinyUSB で USB-OTG を使う。今のランチャーとアプリは `ARDUINO_USB_MODE=1`（USB-Serial-JTAG の CDC。書き込み・シリアルが使える）。同じ USB の口で、ESP32-S3 は **PHY を USB-Serial-JTAG と USB-OTG のどちらかへ切り替える**。調べたこと:
 - 手元の arduino-esp32 3.3.13（`~/.platformio/packages/framework-arduinoespressif32`）: `cores/esp32/main.cpp:113` は `!ARDUINO_USB_MODE` のときだけ起動で TinyUSB を始める。つまり `USB_MODE=1` でも、`USB.begin()` を呼べば実行中に OTG へ切り替わる（`USBMSC.h` は `CONFIG_TINYUSB_MSC_ENABLED` が条件で、pioarduino の esp32s3 の sdkconfig は `=y`）。`esp32-hal-tinyusb.c:590` の `usb_switch_to_cdc_jtag()`（OTG を止めて RTC_CNTL_USB_CONF の PHY 選択を戻し、バスをリセットして JTAG へ戻す）は **static で、`RESTART_BOOTLOADER` の再起動の前にだけ呼ばれる**（同 :700-703）。
