@@ -54,20 +54,33 @@ struct SdSource : Source, Sink {
     if (!safe(p)) return false;
     quiesce();
     if (!mounted()) return false;
-    File f = SD.open((root + p).c_str());
-    if (!f || f.isDirectory()) return false;
-    n = (uint32_t)f.size();
-    f.close();
+    File *f = openCached(root + p);
+    if (!f) return false;
+    n = (uint32_t)f->size();
     return true;
   }
+  // 開いたファイルを 1 つ持ち続ける（2026-12-12）。音楽のように同じファイルを少しずつ読むとき、毎回の open（フォルダをたどる）をやめる
+  File cf;
+  String cpath;
+  File *openCached(const String &full) {
+    if (cf && cpath == full) return &cf;
+    if (cf) cf.close();
+    cpath = "";
+    cf = SD.open(full.c_str());
+    if (!cf || cf.isDirectory()) { if (cf) cf.close(); return nullptr; }
+    cpath = full;
+    return &cf;
+  }
+  void dropCached() { if (cf) cf.close(); cpath = ""; }
   bool read(const char *path, uint32_t off, void *out, size_t n) override {
     String p = norm(path);
     if (!safe(p)) return false;
     quiesce();
     if (!mounted()) return false;
-    File f = SD.open((root + p).c_str());
-    if (!f || f.isDirectory()) return false;
-    bool ok = (uint32_t)f.size() >= off + n && f.seek(off);
+    File *fp = openCached(root + p);
+    if (!fp) return false;
+    File &f = *fp;
+    bool ok = (uint32_t)f.size() >= off + n && (f.position() == off || f.seek(off));
     if (ok) {
       size_t done = 0;
       while (done < n) {
@@ -77,7 +90,7 @@ struct SdSource : Source, Sink {
       }
       ok = done == n;
     }
-    f.close();
+    if (!ok) dropCached();   // 読めなかったら次は開き直す
     return ok;
   }
   // HTTP で取った全体を残す（一時名へ書いて改名。途中で切れた欠けファイルを正しいものと誤らない）
@@ -86,6 +99,7 @@ struct SdSource : Source, Sink {
     if (!safe(p)) return false;
     quiesce();
     if (!mounted()) return false;
+    dropCached();   // 書き換える前に、持っているファイルを閉じる
     String full = root + p, tmp = full + ".part";
     for (int i = 1; i < (int)full.length(); i++)   // 途中のフォルダを作る
       if (full[i] == '/') SD.mkdir(full.substring(0, i).c_str());

@@ -2,6 +2,7 @@
 // 書き込みは「<path>.tmp へ書く → 大きさと CRC32 を確かめる → 元のファイルを消して rename」。途中で切れても元のファイルは残る。
 // SD に触る区間は sdlock::Guard で直列にする（画面と同じバス）。ブロックごとに取って放すので、2 つの経路が交互に書ける。
 #pragma once
+#include "psbuf.h"
 #include <Arduino.h>
 #include <FS.h>
 #include <SD.h>
@@ -11,30 +12,32 @@
 #include <vector>
 #include "sdlock.h"
 #include "sdstore.h"
+#include "vfs.h"
 #include "xfer.h"
 
 namespace sdfile {
 
 // "/a/b/c.bin" の親フォルダ "/a" "/a/b" を作る
-inline void mkdirs(const std::string &filePath) {
+inline void mkdirs(fs::FS &F, const std::string &filePath) {
   std::string cur;
   size_t i = 1;
   while (true) {
     size_t s = filePath.find('/', i);
     if (s == std::string::npos) break;
     cur = filePath.substr(0, s);
-    if (!SD.exists(cur.c_str())) SD.mkdir(cur.c_str());
+    if (!F.exists(cur.c_str())) F.mkdir(cur.c_str());
     i = s + 1;
   }
 }
 
 struct Entry { std::string name; bool dir; uint32_t size; };
 // dir の直下だけ。名前は dir を除いた 1 つ分。無ければ false
-inline bool list(const std::string &dir, std::vector<Entry> &out) {
+inline bool list(std::string dir, std::vector<Entry> &out) {
   sdlock::Guard g;
   out.clear();
-  if (!sdstore::begin()) return false;
-  File d = SD.open(dir.c_str());
+  fs::FS *F = vfs::pick(dir);
+  if (!F) return false;
+  File d = F->open(dir.c_str());
   if (!d || !d.isDirectory()) { if (d) d.close(); return false; }
   for (File f = d.openNextFile(); f; f = d.openNextFile()) {
     std::string n = f.name();
@@ -48,10 +51,10 @@ inline bool list(const std::string &dir, std::vector<Entry> &out) {
 }
 
 // 全部の下の ".tmp" を含めて、ファイル・空でないフォルダも消す（深さ 8 まで）。ルートは消さない
-inline bool removeTree(const std::string &path, int depth = 0) {
+inline bool removeTreeIn(fs::FS &F, const std::string &path, int depth) {
   sdlock::Guard g;
-  if (path == "/" || depth > 8 || !sdstore::begin()) return false;
-  File f = SD.open(path.c_str());
+  if (path == "/" || depth > 8) return false;
+  File f = F.open(path.c_str());
   if (!f) return false;
   bool dir = f.isDirectory();
   std::vector<std::string> kids;
@@ -64,26 +67,31 @@ inline bool removeTree(const std::string &path, int depth = 0) {
       c.close();
     }
   f.close();
-  if (!dir) return SD.remove(path.c_str());
+  if (!dir) return F.remove(path.c_str());
   for (auto &k : kids)
-    if (!removeTree(k, depth + 1)) return false;
-  return SD.rmdir(path.c_str());
+    if (!removeTreeIn(F, k, depth + 1)) return false;
+  return F.rmdir(path.c_str());
+}
+inline bool removeTree(std::string path) {
+  fs::FS *F = vfs::pick(path);
+  return F && removeTreeIn(*F, path, 0);
 }
 
 // ファイルの sha256（16 進）と大きさ。読めなければ空
-inline String sha256(const std::string &path, uint32_t &size, void (*tick)() = nullptr) {
+inline String sha256(std::string path, uint32_t &size, void (*tick)() = nullptr) {
   size = 0;
-  if (!sdstore::begin()) return "";
+  fs::FS *F = vfs::pick(path);
+  if (!F) return "";
   File f;
-  { sdlock::Guard g; f = SD.open(path.c_str(), FILE_READ); }
+  { sdlock::Guard g; f = F->open(path.c_str(), FILE_READ); }
   if (!f || f.isDirectory()) { if (f) f.close(); return ""; }
   mbedtls_sha256_context c;
   mbedtls_sha256_init(&c);
   mbedtls_sha256_starts(&c, 0);
-  static uint8_t buf[8192];
+  PSBUF(buf, 8192);
   while (true) {
     int n;
-    { sdlock::Guard g; n = f.read(buf, sizeof(buf)); }
+    { sdlock::Guard g; n = f.read(buf, buf_n); }
     if (n <= 0) break;
     mbedtls_sha256_update(&c, buf, n);
     size += n;
@@ -98,6 +106,7 @@ inline String sha256(const std::string &path, uint32_t &size, void (*tick)() = n
 
 // 1 つのファイルの書き込み（.tmp → 照合 → 置き換え）
 struct Putter {
+  fs::FS *F = nullptr;
   File f;
   std::string path, tmp;
   uint32_t size = 0, done = 0, crc = ~0u;
@@ -108,11 +117,13 @@ struct Putter {
     if (!xfer::okPath(p)) return "path";
     if (sz > 0x7FFFFFFFu) return "size";
     sdlock::Guard g;
-    if (!sdstore::begin()) return "sd";
-    path = p; tmp = xfer::tmpOf(p); size = sz; done = 0; crc = ~0u;
-    mkdirs(path);
-    SD.remove(tmp.c_str());
-    f = SD.open(tmp.c_str(), FILE_WRITE);
+    path = p;
+    F = vfs::pick(path);
+    if (!F) return "sd";
+    tmp = xfer::tmpOf(path); size = sz; done = 0; crc = ~0u;
+    mkdirs(*F, path);
+    F->remove(tmp.c_str());
+    f = F->open(tmp.c_str(), FILE_WRITE);
     if (!f) return "open";
     open = true;
     return "";
@@ -135,10 +146,10 @@ struct Putter {
     if (done != size) err = "size";
     else if (haveCrc && ~crc != wantCrc) err = "crc";
     if (err.isEmpty()) {
-      SD.remove(path.c_str());
-      if (!SD.rename(tmp.c_str(), path.c_str())) err = "rename";
+      F->remove(path.c_str());
+      if (!F->rename(tmp.c_str(), path.c_str())) err = "rename";
     }
-    if (!err.isEmpty()) SD.remove(tmp.c_str());
+    if (!err.isEmpty()) F->remove(tmp.c_str());
     return err;
   }
   void abort() {
@@ -146,7 +157,7 @@ struct Putter {
     sdlock::Guard g;
     open = false;
     f.close();
-    SD.remove(tmp.c_str());
+    F->remove(tmp.c_str());
   }
   uint32_t crcValue() const { return ~crc; }
 };
