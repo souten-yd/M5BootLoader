@@ -9,6 +9,8 @@
 | 素材の取り寄せ・目録からの「その場で起動」 | [docs/streaming.md](docs/streaming.md) |
 | ランチャー自身を直す | [docs/design.md](docs/design.md) |
 | **M5OS**（ランチャーを置き換えた OS。ELF アプリを本体の FAT・SD から PSRAM で動かす）を直す・アプリを ELF にする・機器へ入れる | **[docs/os.md](docs/os.md)** |
+| アプリ・ゲームが遅い・速くしたい（新しいアプリは作り始めにも） | **[docs/perf-checklist.md](docs/perf-checklist.md)**（高速化のチェックリスト。測り方・効いた手と効かなかった手の実測・調べた手の評価） |
+| セーブを SD・ControlDeck・機器のあいだで同期する | [docs/savesync.md](docs/savesync.md) |
 
 ## 決まり（要点。詳しくは上の文書）
 
@@ -16,6 +18,7 @@
 - **M5OS の内蔵 RAM を増やさない**（docs/os.md 3 章）。アプリの画面のフレームバッファが内蔵 RAM に入るかで速さが 10% 以上変わる。4KB 以上の静的な配列は `PSBUF`、アプリは loop のタスクで動かす、公開の範囲に使わない部品を入れない。変えたら ChaosHead の `bench` で確かめる。
 - **アプリのセーブは NVS（Preferences）に置く**。OS の入れ替えでも nvs は残る。フラッシュの面・SPIFFS に置くと消える。
 - **OS がアプリに見せるのは `os/library.txt` のライブラリだけ**。アプリはこれに揃えて作る。足りない記号は `tools/libcheck.py` の推奨（ライブラリへ・アプリの ELF へ・素材へ・アプリを直す）で決め、内蔵 RAM を増やす足し方は 2 つ以上のアプリが要るときだけ（docs/os.md 10 章）。
+- **遅いと思ったら、まず docs/perf-checklist.md の順に測って詰まりを決める**（2026-12-12 利用者「チェックリストを記録して今後のアプリの早期解決に」）。試した手は効いても効かなくても、その表に数字で足す。
 - **速さの変更は実機で測ってから入れる**（docs/os.md 11 章の表のように、前と後の数字を残す）。アプリは -O2・OS は -Os・SD は 40MHz・アプリの起動は deep sleep の再起動。NVS は小さい（CoreS3 20KB）ので、OS も Wi-Fi も余計に書かない。
 
 - **アプリ・ゲームは StopWatch と CoreS3 の両方を同時並行で作る。** 1 つのソースから env で両機種を作り、機種の違いは `Board.h` の 1 か所に集める（2026-12-07 利用者の決定）。
