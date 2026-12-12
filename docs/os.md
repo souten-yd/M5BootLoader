@@ -219,4 +219,6 @@ python3 tools/os_install.py --board stopwatch --port /dev/ttyACM0 --mac <MAC> --
 - **OS は -Os のまま**: OS とライブラリを -O2 にしても、ChaosHead +1%・ChaosDiving ±0% で、OS が 230KB 増えるだけだった（採らない）。
 - **NVS を詰まらせない**: CoreS3 の nvs は 20KB（504 項目）。Wi-Fi の部品が自分で保存する設定（99 項目）と、ランチャー時代の区画ごとの記録（約 90 項目）で 470 項目が埋まり、OS の記録が書けなくなっていた（アプリのセーブも同じ場所）。OS は起動のたびに古い記録だけを消し（`src/nvstidy.h`）、`WiFi.persistent(false)` で Wi-Fi の設定を書かない。287 項目に減った。アプリのセーブには触らない。
 - **ELF とネイティブで速さは同じ**（ChaosDiving の潜水: ELF 5.1fps・ネイティブ 5.2fps、ChaosHead: 16.4・16.6fps）。遅いアプリは、まずアプリの側の内訳（描く・音・送る）を見る。
+- **shim の SD の読み込みは開いたファイルを 1 つ持ち続ける**（`shim/launcher_assets.h` の `SdSource::openCached`）: 前は読むたびに `SD.open`（フォルダをたどる）していた。音楽を少しずつ読む ChaosDiving で、音の処理が 1 コマ 19.7→7.1ms。書くとき（`put`）と読めなかったときは閉じる。アプリは shim を写し直せば効く。
+- **アプリの描く面は内蔵 RAM に、起動の最初に取る**: Wi-Fi・音の箱・素材の読み込みの後では内蔵 RAM が細切れで、320×240（154KB）が PSRAM に落ちる。ChaosDiving で素材の道が SD と決まった直後に取ると、同じ潜水で 9.5→11.7fps（PSRAM への描き込みは遅い・3 章）。SD が無い（Wi-Fi で素材を取る）ときは Wi-Fi の分を残すため取らない。
 - まだの手: 再起動の残りの約 0.9 秒の内訳、画面の帯ごとの描画と DMA の重ね（ライブラリの共通の部品の候補）、PSRAM の絵を内蔵 RAM に写して描く。
