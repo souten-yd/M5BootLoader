@@ -8,9 +8,13 @@
 | 機器（StopWatch・CoreS3）へ書く | [docs/rules.md](docs/rules.md)（ランチャーを使う決まり） |
 | 素材の取り寄せ・目録からの「その場で起動」 | [docs/streaming.md](docs/streaming.md) |
 | ランチャー自身を直す | [docs/design.md](docs/design.md) |
-| M5OS（常駐の OS が ELF アプリを PSRAM で動かす・試作） | [docs/os.md](docs/os.md) |
+| **M5OS**（ランチャーを置き換えた OS。ELF アプリを本体の FAT・SD から PSRAM で動かす）を直す・アプリを ELF にする・機器へ入れる | **[docs/os.md](docs/os.md)** |
 
 ## 決まり（要点。詳しくは上の文書）
+
+- **2026-12-12 から、機器はランチャーではなく M5OS で動かす**（利用者の決定。ランチャーと既存のアプリは消してよい）。OS は `src/` を `-DM5OS` で作る（env `os_stopwatch`・`os_cores3`・`tools/build_os.sh`）。アプリは ELF（`/apps/<id>/app.elf`＋`app.json`）。CoreS3 は SD が主・本体の FAT が副、StopWatch は本体の FAT。詳しくは docs/os.md。
+- **M5OS の内蔵 RAM を増やさない**（docs/os.md 3 章）。アプリの画面のフレームバッファが内蔵 RAM に入るかで速さが 10% 以上変わる。4KB 以上の静的な配列は `PSBUF`、アプリは loop のタスクで動かす、公開の範囲に使わない部品を入れない。変えたら ChaosHead の `bench` で確かめる。
+- **アプリのセーブは NVS（Preferences）に置く**。OS の入れ替えでも nvs は残る。フラッシュの面・SPIFFS に置くと消える。
 
 - **アプリ・ゲームは StopWatch と CoreS3 の両方を同時並行で作る。** 1 つのソースから env で両機種を作り、機種の違いは `Board.h` の 1 か所に集める（2026-12-07 利用者の決定）。
 - **素材を届ける 3 つの方法を、最初から用意する**: 本体（像に埋め込む基本の素材）・SD（CoreS3）・ストリーミング（ControlDeck／LAN から HTTP）。どれも使えないときは基本の素材で動き続ける（2026-12-07 利用者の決定）。
