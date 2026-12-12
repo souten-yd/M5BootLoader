@@ -62,6 +62,33 @@ struct GetResult {
 GetResult dataGet(const Cfg &c, const String &apiPath, const String &ifNoneMatch, Sink sink, void *user, uint32_t timeoutMs = 15000);
 // 絶対の住所から取る（転送に従う）。鍵は住所が ControlDeck のときだけ付ける（GitHub などへは送らない）
 GetResult urlGet(const Cfg &c, const String &url, Sink sink, void *user, uint32_t timeoutMs = 15000);
+#if defined(M5OS)
+// セーブの同期（docs/savesync.md 3 章）。口は /companion/device/saves。束は本文（application/octet-stream・64KB まで）
+struct SaveInfo {
+  String app, sha256;   // sha256 は 64 字
+  uint32_t rev = 0;
+  uint32_t size = 0;
+};
+// 持ち主のセーブの一覧。返り値は件数、失敗は -1（error に理由）。ControlDeck が古くて口が無いとき（404）は -2
+int saveList(const Cfg &c, std::vector<SaveInfo> &out, String &error);
+struct SaveGetRes {
+  int code = -1;       // HTTP の状態（通信できなければ -1）。404 は ControlDeck にセーブが無い
+  uint32_t rev = 0;    // X-Save-Rev
+  String sha256;       // X-Sha256
+  size_t n = 0;        // 受け取った大きさ
+  String err;
+};
+// 最新の束を buf（cap バイト）へ取る。cap を超えれば失敗（err）。buf は呼び出し側（PSRAM）
+SaveGetRes saveGet(const Cfg &c, const String &app, uint8_t *buf, size_t cap);
+struct SavePutRes {
+  int code = -1;       // 200・409（rev・sha256 は今の最新）・通信できなければ -1
+  uint32_t rev = 0;
+  String sha256;
+  String err;
+};
+// 束を送る。force なら base_rev を問わず最新にする。sha256 は束の 64 字
+SavePutRes savePut(const Cfg &c, const String &app, const uint8_t *buf, size_t n, uint32_t baseRev, bool force, const String &sha256);
+#endif
 // "0.4.5" 同士の比較（a が新しければ正）
 int cmpVer(const String &a, const String &b);
 }  // namespace ctl

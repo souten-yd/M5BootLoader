@@ -53,6 +53,7 @@
 #include <FFat.h>
 #include "../os/appstore.h"
 #include "../os/elfrun.h"
+#include "savesyncrun.h"
 #include "sdremote.h"
 #endif
 
@@ -523,6 +524,7 @@ String nameOfId(const String &id) {
 #if defined(M5OS)
 // M5OS: 起動は「要求を残して再起動」。次の起動の最初に OS がアプリを読み込んで実行する（elfrun.h）
 [[noreturn]] void osLaunch(const String &id, appstore::Where w) {
+  savesyncrun::waitIdle(3000);   // 同期が途中なら最大 3 秒待つ（書き戻しの途中は打ち切らない）。docs/savesync.md 4 章
   uint32_t key = osKey(id);
   setAct(id, key);
   ledger::noteBoot(key);
@@ -1326,6 +1328,9 @@ bool sendDiag() {   // Wi-Fi が入っているときに呼ぶ
 
 // ------------------------------------------------------------ 操作
 bool connectWifi() {
+#if defined(M5OS)
+  savesyncrun::waitIdle(8000);   // 裏の同期が Wi-Fi を使っている間は待つ（終わりに切られないように）
+#endif
   if (!cfg.wifiSet()) { setNotice(tx::kNtWifiUnset, true); return false; }
   showProgress(tx::kPgWifi, cfg.ssid);
   if (!ctl::wifiConnect(cfg, 20000)) {
@@ -2982,7 +2987,7 @@ void handleInput(const ui::Input &in) {
 void serialHelp() {
 #if defined(M5OS)
   Serial.println("M5OS " LAUNCHER_VERSION " (" LAUNCHER_BOARD ")");
-  Serial.println("os: apps | rescan | launch <id> [sd|flash] | files: ls/put/get/sha/rm/mkdir（/ffat/... は本体の FAT。StopWatch は全部が本体）");
+  Serial.println("os: apps | rescan | save list|sync|export <id>|import <id> | launch <id> [sd|flash] | files: ls/put/get/sha/rm/mkdir（/ffat/... は本体の FAT。StopWatch は全部が本体）");
 #else
   Serial.println("ControlDeck launcher " LAUNCHER_VERSION);
 #endif
@@ -3001,7 +3006,7 @@ void serialCommand(String line) {
   if (line == "ver") {
     Serial.printf("launcher %s reset=%s heap=%u psram=%u\n", LAUNCHER_VERSION, resetName(esp_reset_reason()), ESP.getFreeHeap(), ESP.getFreePsram());
 #if defined(M5OS)
-    Serial.printf("os run_err=%s req_seen=%d last=%s\n", osRunErr.c_str(), (int)osReqSeen, ledger::get("osl").c_str());
+    Serial.printf("os run_err=%s req_seen=%d last=%s save=%s\n", osRunErr.c_str(), (int)osReqSeen, ledger::get("osl").c_str(), ledger::get("ossy").c_str());
 #endif
   } else if (line == "slots") {
     for (size_t i = 0; i < slots.size(); i++)
@@ -3274,6 +3279,7 @@ void serialCommand(String line) {
     for (auto &a : v) Serial.printf("%s %s %s %u %s\n", a.where == appstore::Where::Sd ? "sd" : "flash", a.id.c_str(), a.version.c_str(), (unsigned)a.size, a.sha256.c_str());
     Serial.printf("END sd=%d free_flash=%llu free_sd=%llu\n", sdOk, (unsigned long long)appstore::freeBytes(appstore::Where::Flash),
                   (unsigned long long)(sdOk ? appstore::freeBytes(appstore::Where::Sd) : 0));
+  } else if (savesyncrun::handleSerial(line, cfg)) {   // save list | sync | export <id> | import <id> [prev]
   } else if (line == "rescan") {
     scanSlots();
     rescanSd();
@@ -3661,6 +3667,15 @@ void setup() {
 }
 
 void loop() {
+#if defined(M5OS)
+  {   // OS のホームが出た後、裏のタスクでセーブを同期する（画面を止めない。app.json に save.sync のアプリが無ければ何もしない）
+    static bool saveSyncStarted = false;
+    if (!saveSyncStarted && millis() > 2500) {
+      saveSyncStarted = true;
+      if (!osRunErr.length()) savesyncrun::start(cfg);
+    }
+  }
+#endif
   if (!animating) cpuSlow();   // 描き終わった。止まっている間は 80MHz
   M5.update();
   serialPoll();

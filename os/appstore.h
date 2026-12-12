@@ -22,6 +22,8 @@ enum class Where : uint8_t { Flash = 0, Sd = 1 };
 
 struct App : sdcat::App {
   Where where = Where::Flash;
+  bool saveSync = false;                   // app.json の "save":{"sync":true,"exclude":[…]}（docs/savesync.md）。true のアプリだけ ControlDeck と同期する
+  std::vector<std::string> saveExclude;    // 機器ごとに違ってよい鍵（音量・向きなど）。束に入れず、書き戻しでも触らない
   uint32_t stack = 0;   // app.json の "stack"（バイト）。0 なら OS の loop のタスク（16KB）でそのまま動かす（docs/os.md 3 章）
 };
 
@@ -81,6 +83,11 @@ inline bool readOne(fs::FS &fs, Where w, const std::string &id, App &a, bool ico
   if (icon) a.icon = sdcat::decodeIcon(doc["icon"] | "");
   a.color = doc["color"] | "";
   a.stack = doc["stack"] | 0;
+  a.saveSync = doc["save"]["sync"] | false;
+  a.saveExclude.clear();
+  if (doc["save"]["exclude"].is<JsonArray>())
+    for (JsonVariant e : doc["save"]["exclude"].as<JsonArray>())
+      if (e.is<const char *>() && a.saveExclude.size() < 32) a.saveExclude.push_back(e.as<const char *>());
   if (a.name.empty()) a.name = id;
   return !a.version.empty() && vs;
 }
@@ -92,7 +99,7 @@ inline bool findOne(Where w, const std::string &id, App &a) {
   return readOne(*fsOf(w), w, id, a, false);
 }
 
-inline bool scanOne(Where w, std::vector<App> &out) {
+inline bool scanOne(Where w, std::vector<App> &out, bool icon = true) {
   if (!usable(w)) return false;
   fs::FS &fs = *fsOf(w);
   sdlock::Guard guard;
@@ -105,20 +112,20 @@ inline bool scanOne(Where w, std::vector<App> &out) {
     if (sl != std::string::npos) id = id.substr(sl + 1);
     d.close();
     App a;
-    if (readOne(fs, w, id, a)) out.push_back(a);
+    if (readOne(fs, w, id, a, icon)) out.push_back(a);
   }
   root.close();
   return true;
 }
 
 // 両方の置き場（SD が先）。同じ id が両方にあれば両方を返す（どちらを起動するかは呼び出し側が版で決める）
-inline void scanAll(std::vector<App> &out, bool &sdOk) {
+inline void scanAll(std::vector<App> &out, bool &sdOk, bool icon = true) {
   out.clear();
   sdOk = false;
 #if defined(BOARD_CORES3)
-  sdOk = scanOne(Where::Sd, out);
+  sdOk = scanOne(Where::Sd, out, icon);
 #endif
-  scanOne(Where::Flash, out);
+  scanOne(Where::Flash, out, icon);
 }
 
 inline String hex(const uint8_t d[32]) {

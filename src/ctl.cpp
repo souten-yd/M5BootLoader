@@ -296,6 +296,107 @@ GetResult urlGet(const Cfg &c, const String &url, Sink sink, void *user, uint32_
   return r;
 }
 
+#if defined(M5OS)
+int saveList(const Cfg &c, std::vector<SaveInfo> &out, String &error) {
+  out.clear();
+  HTTPClient http;
+  if (!beginHttp(http, api(c, "/saves"))) { error = "アドレスが正しくありません"; return -1; }
+  http.setTimeout(10000);
+  authorize(http, c);
+  int code = http.GET();
+  String resp = code > 0 ? http.getString() : String();
+  http.end();
+  if (code == 404) return -2;
+  if (code != 200) { error = detailOf(resp, code); return -1; }
+  JsonDocument doc;
+  if (deserializeJson(doc, resp) || !doc["saves"].is<JsonArray>()) { error = "セーブの一覧を読み取れません"; return -1; }
+  for (JsonObject o : doc["saves"].as<JsonArray>()) {
+    SaveInfo s;
+    s.app = String((const char *)(o["app"] | ""));
+    s.sha256 = String((const char *)(o["sha256"] | ""));
+    s.sha256.toLowerCase();
+    s.rev = o["rev"] | 0;
+    s.size = o["size"] | 0;
+    if (s.app.isEmpty()) continue;
+    out.push_back(s);
+    if (out.size() >= 64) break;
+  }
+  return (int)out.size();
+}
+
+namespace {
+struct BufSink {
+  uint8_t *buf;
+  size_t cap, n;
+  bool over;
+};
+bool bufSink(const uint8_t *d, size_t n, void *u) {
+  BufSink *b = (BufSink *)u;
+  if (b->n + n > b->cap) { b->over = true; return false; }
+  memcpy(b->buf + b->n, d, n);
+  b->n += n;
+  return true;
+}
+}  // namespace
+
+SaveGetRes saveGet(const Cfg &c, const String &app, uint8_t *buf, size_t cap) {
+  SaveGetRes r;
+  HTTPClient http;
+  if (!beginHttp(http, api(c, "/saves/" + app + "/data"))) { r.err = "アドレスが正しくありません"; return r; }
+  http.setTimeout(15000);
+  http.setReuse(false);
+  authorize(http, c);
+  const char *hdrs[] = {"X-Save-Rev", "X-Sha256"};
+  http.collectHeaders(hdrs, 2);
+  int code = http.GET();
+  r.code = code;
+  if (code != 200) {
+    r.err = code > 0 ? String("エラー ") + code : String("通信できません（") + HTTPClient::errorToString(code) + "）";
+    http.end();
+    return r;
+  }
+  r.rev = (uint32_t)http.header("X-Save-Rev").toInt();
+  r.sha256 = http.header("X-Sha256");
+  r.sha256.toLowerCase();
+  BufSink bs{buf, cap, 0, false};
+  SinkStream ss(bufSink, &bs);
+  int n = http.writeToStream(&ss);
+  http.end();
+  r.n = bs.n;
+  if (bs.over) { r.err = "束が大きすぎます"; r.code = -1; }
+  else if (n < 0) { r.err = String("受信が途中で切れました（") + n + "）"; r.code = -1; }
+  return r;
+}
+
+SavePutRes savePut(const Cfg &c, const String &app, const uint8_t *buf, size_t n, uint32_t baseRev, bool force, const String &sha256) {
+  SavePutRes r;
+  HTTPClient http;
+  String path = "/saves/" + app + (force ? String("?force=1") : String("?base_rev=") + baseRev);
+  if (!beginHttp(http, api(c, path))) { r.err = "アドレスが正しくありません"; return r; }
+  http.setTimeout(15000);
+  http.setReuse(false);
+  authorize(http, c);
+  http.addHeader("Content-Type", "application/octet-stream");
+  http.addHeader("X-Sha256", sha256);
+  int code = http.sendRequest("PUT", (uint8_t *)buf, n);
+  String resp = code > 0 ? http.getString() : String();
+  http.end();
+  r.code = code;
+  if (code == 200 || code == 201 || code == 409) {
+    JsonDocument doc;
+    if (!deserializeJson(doc, resp)) {
+      r.rev = doc["rev"] | 0;
+      r.sha256 = String((const char *)(doc["sha256"] | ""));
+      r.sha256.toLowerCase();
+    }
+    if (code == 201) r.code = 200;
+    return r;
+  }
+  r.err = detailOf(resp, code);
+  return r;
+}
+#endif
+
 int cmpVer(const String &a, const String &b) {
   int i = 0, j = 0;
   for (int k = 0; k < 4; k++) {

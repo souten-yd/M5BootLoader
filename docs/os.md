@@ -156,6 +156,7 @@ python3 tools/sdctl.py push-elf <id> out.elf --name 名前 --version 1.0 [--flas
 - アプリのセーブ（Preferences ＝ NVS の名前空間: ChaosHead `chaoshead`・ChaosDiving `chaosdiving`・SplashBox `splashbox` など）は **nvs の区画に残る**。OS の区画表は nvs を同じ位置に置き、`tools/os_install.py` は nvs を書かない。ELF でも同じ名前空間を読むので、ネイティブのときのセーブがそのまま続く（仕組みの上で。セーブの中身が続いたかの実機の確認はまだ）。
 - 消えるのは、フラッシュの面・SPIFFS・LittleFS に置いていたもの（今のアプリには無い）。入れ替えの前の全体のバックアップ（16MB）から戻せる。
 - アプリを消しても（一覧の削除）、ELF と app.json だけを消し、素材（`data/`）と NVS のセーブは残す。
+- **セーブの同期**（SD・ControlDeck・機器のあいだで自動。アプリは変えず、app.json の `save.sync` で宣言）は [savesync.md](savesync.md)。
 
 ## 6. 機器へ入れる（`tools/os_install.py`）
 
@@ -181,6 +182,10 @@ python3 tools/os_install.py --board stopwatch --port /dev/ttyACM0 --mac <MAC> --
 | `launch <id> [sd|flash]` | 起動（既定は SD にあれば SD） |
 | `rescan` | 置き場を読み直す |
 | `ls`・`put`・`get`・`sha`・`rm`・`mkdir` | ファイル（`tools/sdctl.py`）。CoreS3 は SD、`/ffat/…` は本体の FAT。StopWatch は全部が本体 |
+| `save list` | 同期の対象になりうるアプリごと: `save <id> sync= keys= bytes= sha= prev=<rev>:<sha16> copy=`（`END last=` に台帳 `ossy`） |
+| `save sync` | 今すぐ同期（ControlDeck との突き合わせ。`RUNNING` → `OK` / `ERR failed`。裏のタスクが動いていれば終わるのを待つ） |
+| `save export <id>` | 手元のセーブを束にして `/saves/<id>.cdsv` へ（CoreS3 は SD・StopWatch は本体の FAT）。`OK <path> bytes= keys= sha256=`。PC へは `get /saves/<id>.cdsv` |
+| `save import <id> [prev]` | `/saves/<id>.cdsv`（`prev` なら `.prev`）を検査して NVS へ書き戻す。失敗は元へ戻す。前回の記録は変えない（次の同期で ControlDeck へ送られる） |
 | `prov`・`touchcal`・`sdsync` ほか | ランチャーと同じ |
 
 ## 9. まだのこと
