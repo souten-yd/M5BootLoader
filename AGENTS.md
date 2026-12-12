@@ -8,6 +8,7 @@
 | 機器（StopWatch・CoreS3）へ書く | [docs/rules.md](docs/rules.md)（ランチャーを使う決まり） |
 | 素材の取り寄せ・目録からの「その場で起動」 | [docs/streaming.md](docs/streaming.md) |
 | ランチャー自身を直す | [docs/design.md](docs/design.md) |
+| M5OS（常駐の OS が ELF アプリを PSRAM で動かす・試作） | [docs/os.md](docs/os.md) |
 
 ## 決まり（要点。詳しくは上の文書）
 
