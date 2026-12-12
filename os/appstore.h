@@ -58,6 +58,40 @@ inline fs::FS *fsOf(Where w) {
 inline bool usable(Where w) { return w == Where::Sd ? sdBegin() : flashBegin(); }
 
 // 1 つの置き場を読んで out へ足す。読めなければ false（SD が無いなど）
+// 1 つのアプリの app.json と app.elf を読む（ロックと開くのは呼ぶ側）
+inline bool readOne(fs::FS &fs, Where w, const std::string &id, App &a, bool icon = true) {
+  if (!sdcat::validId(id)) return false;
+  File j = fs.open(jsonPath(id).c_str());
+  File b = fs.open(elfPath(id).c_str());
+  if (!j || !b || b.isDirectory()) { if (j) j.close(); if (b) b.close(); return false; }
+  JsonDocument doc;
+  bool okJson = !deserializeJson(doc, j);
+  uint32_t sz = (uint32_t)b.size();
+  j.close();
+  b.close();
+  if (!okJson || sz < kMinElf || sz > kMaxElf) return false;
+  a.where = w;
+  a.id = id;
+  a.name = doc["name"] | "";
+  a.version = doc["version"] | "";
+  bool vs = true;
+  a.sha256 = sdcat::normSha(doc["sha256"] | "", vs);
+  a.size = sz;
+  a.description = doc["description"] | "";
+  if (icon) a.icon = sdcat::decodeIcon(doc["icon"] | "");
+  a.color = doc["color"] | "";
+  a.stack = doc["stack"] | 0;
+  if (a.name.empty()) a.name = id;
+  return !a.version.empty() && vs;
+}
+
+// 起動のときに 1 つだけ読む（/apps の全部を読まない。CoreS3 の SD で 166ms → 数十 ms）
+inline bool findOne(Where w, const std::string &id, App &a) {
+  if (!usable(w)) return false;
+  sdlock::Guard guard;
+  return readOne(*fsOf(w), w, id, a, false);
+}
+
 inline bool scanOne(Where w, std::vector<App> &out) {
   if (!usable(w)) return false;
   fs::FS &fs = *fsOf(w);
@@ -70,31 +104,8 @@ inline bool scanOne(Where w, std::vector<App> &out) {
     size_t sl = id.rfind('/');
     if (sl != std::string::npos) id = id.substr(sl + 1);
     d.close();
-    if (!sdcat::validId(id)) continue;
-    File j = fs.open(jsonPath(id).c_str());
-    File b = fs.open(elfPath(id).c_str());
-    if (!j || !b || b.isDirectory()) { if (j) j.close(); if (b) b.close(); continue; }
-    JsonDocument doc;
-    bool okJson = !deserializeJson(doc, j);
-    uint32_t sz = (uint32_t)b.size();
-    j.close();
-    b.close();
-    if (!okJson || sz < kMinElf || sz > kMaxElf) continue;
     App a;
-    a.where = w;
-    a.id = id;
-    a.name = doc["name"] | "";
-    a.version = doc["version"] | "";
-    bool vs = true;
-    a.sha256 = sdcat::normSha(doc["sha256"] | "", vs);
-    a.size = sz;
-    a.description = doc["description"] | "";
-    a.icon = sdcat::decodeIcon(doc["icon"] | "");
-    a.color = doc["color"] | "";
-    a.stack = doc["stack"] | 0;
-    if (a.name.empty()) a.name = id;
-    if (a.version.empty() || !vs) continue;
-    out.push_back(a);
+    if (readOne(fs, w, id, a)) out.push_back(a);
   }
   root.close();
   return true;
@@ -136,12 +147,24 @@ inline String load(const App &a, uint8_t *&buf, size_t &len) {
   mbedtls_sha256_starts(&sha, 0);
   size_t done = 0;
   String err;
+  // 内蔵 RAM の受け皿へ読んでから PSRAM へ写す（SD・FAT の DMA は PSRAM へ直接書けず、512 バイトずつの写しになって遅い）
+  constexpr size_t kChunk = 16384;
+  uint8_t *bounce = (uint8_t *)heap_caps_malloc(kChunk, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+  uint32_t tRead = 0, tSha = 0;
   while (done < n) {
-    int r = f.read(buf + done, min((size_t)32768, n - done));
+    size_t want = min(bounce ? kChunk : (size_t)32768, n - done);
+    uint32_t t = micros();
+    int r = f.read(bounce ? bounce : buf + done, want);
+    if (r > 0 && bounce) memcpy(buf + done, bounce, r);
+    tRead += micros() - t;
     if (r <= 0) { err = "読み込みに失敗しました"; break; }
+    t = micros();
     mbedtls_sha256_update(&sha, buf + done, r);
+    tSha += micros() - t;
     done += r;
   }
+  if (bounce) heap_caps_free(bounce);
+  Serial.printf("[os] load: read=%ums sha=%ums bounce=%d\n", (unsigned)(tRead / 1000), (unsigned)(tSha / 1000), bounce != nullptr);
   uint8_t d[32];
   mbedtls_sha256_finish(&sha, d);
   mbedtls_sha256_free(&sha);

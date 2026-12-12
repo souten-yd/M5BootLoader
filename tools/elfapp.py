@@ -33,6 +33,9 @@ import library  # noqa: E402
 # lgfx_fonts.cpp.o を丸ごと取ると、U8g2font の vtable が OS を指していて ld が内部エラーで落ちた（2026-12-12 SplashBox・Companion）。
 # データ（lgfx_font_japan_gothic_28 など）は app の行の Fonts/ の部品から切り出す
 FONT_RE = re.compile(r'^\s*const\s+(\w+)\s+(\w+)\s*=\s*\{\s*(\w+)\s*\}\s*;')
+# アプリの既定の最適化は -O2（OS の旗の -Os を上書き。アプリは --flag=-Os で戻せる）。
+# 2026-12-12 CoreS3 ChaosDiving 0.8.8 の潜水: -Os 174.7ms/コマ → -O2 150.6ms（+16%）。ELF は 39% 大きく、読み込みが 0.18 秒延びる
+OPT = ['-O2']
 # Arduino の旗のうち、共有の ELF に合わないもの
 DROP = {'-fno-pic', '-mfix-esp32-psram-cache-issue', '-fexceptions', '-frtti', '-Werror=all'}
 
@@ -152,7 +155,7 @@ def main():
         if isinstance(raw_flags, str): raw_flags = shlex.split(raw_flags)
         flags = [f for f in raw_flags if f not in DROP]
         o = os.path.join(work, os.path.basename(s) + '.o')
-        run([cc if is_c else cxx] + flags + a.flags + APP_FLAGS + defs + incs + ['-c', os.path.abspath(s), '-o', o])
+        run([cc if is_c else cxx] + flags + OPT + a.flags + APP_FLAGS + defs + incs + ['-c', os.path.abspath(s), '-o', o])
         objs.append(o)
     raw = a.out + '.unstripped'
     os.makedirs(os.path.dirname(os.path.abspath(a.out)) or '.', exist_ok=True)

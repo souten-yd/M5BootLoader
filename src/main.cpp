@@ -11,12 +11,14 @@
 #include <esp_partition.h>
 #include <esp_sntp.h>
 #include <esp_system.h>
+#include <esp_rtc_time.h>
 #include <sys/time.h>
 #include <cstdarg>
 #include <map>
 #include <string>
 #include <vector>
 #include "applru.h"
+#include "nvstidy.h"
 #include "board.h"
 #include "ctl.h"
 #include "catwait.h"
@@ -3452,18 +3454,31 @@ bool osWantAuto(String &id, appstore::Where &w, bool stayFlag) {
   return false;
 }
 void osRunEarly(const elfrun::Req &rq) {
+  uint32_t tStart = millis();   // OS の app が始まってからの時間（ブートローダーの分は入らない）
   Serial.begin(115200);
+  WiFi.persistent(false);   // アプリも OS の WiFi を使う: Wi-Fi の部品が NVS へ設定を書かないようにする（nvstidy.h）
   appstore::Where w = (appstore::Where)rq.where;
-  std::vector<appstore::App> v;
-  appstore::scanOne(w, v);
-  const appstore::App *a = nullptr;
-  for (auto &x : v)
-    if (x.id == rq.id) a = &x;
+#if defined(BOARD_CORES3)
+  if (w == appstore::Where::Sd) sdstore::g_fast = true;   // 画面を使う前なので SD を速い時計で開く（sdstore.h）
+#endif
+  appstore::App one;
+  bool found = appstore::findOne(w, rq.id, one);
+  uint32_t tScan = millis();
+  const appstore::App *a = found ? &one : nullptr;
   if (!a) { osRunErr = String(rq.id) + " が置き場にありません"; return; }
   uint8_t *buf = nullptr;
   size_t len = 0;
   uint32_t t0 = millis();
   String err = appstore::load(*a, buf, len);
+#if defined(BOARD_CORES3)
+  if (!err.isEmpty() && sdstore::g_fast) {   // 速い時計で読めなかった（sha256 の不一致など）: 20MHz で読み直す
+    Serial.printf("[os] SD 40MHz で失敗（%s）。20MHz で読み直す\n", err.c_str());
+    SD.end();
+    sdstore::g_fast = false;
+    sdstore::g_open = false;
+    err = appstore::load(*a, buf, len);
+  }
+#endif
   if (!err.isEmpty()) { osRunErr = err; return; }
   uint32_t loadMs = millis() - t0;
   if (w == appstore::Where::Flash) {   // 本体の FAT を閉じる（その作業領域の内蔵 RAM をアプリへ返す。アプリが要れば自分で開く）
@@ -3481,8 +3496,17 @@ void osRunEarly(const elfrun::Req &rq) {
   esp_ota_mark_app_valid_cancel_rollback();   // アプリを読み込めた OS は正常
   Serial.printf("[os] run %s %s (%u bytes, load %ums) heap=%u internal=%u psram=%u\n", rq.id, a->version.c_str(), (unsigned)len, (unsigned)loadMs,
                 ESP.getFreeHeap(), heap_caps_get_free_size(MALLOC_CAP_INTERNAL), ESP.getFreePsram());
+  Serial.flush();   // USB の送りの箱が小さく、続けて書くと落ちる
+  uint64_t rtcReq = 0;
+  { Preferences pr; if (pr.begin("cdlaunch", true)) { rtcReq = pr.getULong64("osrt", 0); pr.end(); } }
+  uint64_t rtcNow = esp_rtc_get_time_us();
+  uint32_t sinceReq = rtcReq && rtcNow > rtcReq ? (uint32_t)((rtcNow - rtcReq) / 1000) : 0;
+  // boot = 再起動の要求から OS の app が始まるまで（ROM・ブートローダーが像を検査して読み込む時間）
+  Serial.printf("[os] time: boot=%ums start=%ums scan=%ums load=%ums run_at=%ums (since request %ums)\n", (unsigned)(sinceReq ? sinceReq - millis() : 0),
+                (unsigned)tStart, (unsigned)(tScan - tStart), (unsigned)loadMs, (unsigned)millis(), (unsigned)sinceReq);
   Serial.flush();
-  ledger::put("osl", String("run ") + rq.id + " load=" + loadMs + "ms internal=" + heap_caps_get_free_size(MALLOC_CAP_INTERNAL) + " largest=" +
+  ledger::put("osl", String("run ") + rq.id + " boot=" + (sinceReq ? sinceReq - millis() : 0) + "ms start=" + tStart + "ms scan=" + (tScan - tStart) +
+                        "ms run_at=" + millis() + "ms load=" + loadMs + "ms internal=" + heap_caps_get_free_size(MALLOC_CAP_INTERNAL) + " largest=" +
                         heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));   // 次の OS が ver で出す（アプリが再起動で終わっても残る）
   elfrun::Result r = elfrun::run(buf, len, rq.id, LAUNCHER_BOARD, a->stack > 16 * 1024 ? a->stack : 0);   // loop のタスク（16KB・SET_LOOP_TASK_STACK_SIZE）で動かす。ChaosHead の実測で 4.7KB
   heap_caps_free(buf);
@@ -3491,7 +3515,7 @@ void osRunEarly(const elfrun::Req &rq) {
   Serial.printf("[os] app returned rc=%d after %ums\n", r.rc, (unsigned)r.runMs);
   ledger::put("stay", "");   // 自分で終わった: 一覧に留まる
   { Preferences pr; if (pr.begin("cdlaunch", false)) { pr.putUChar("stay", 1); pr.end(); } }
-  esp_restart();
+  elfrun::fastRestart();
 }
 #endif
 }  // namespace
@@ -3502,6 +3526,10 @@ void setup() {
     elfrun::Req rq;
     if (elfrun::take(rq)) { osReqSeen = true; osRunEarly(rq); }   // アプリを実行したら戻らない（終われば再起動）。失敗したら一覧へ
   }
+#endif
+#if defined(M5OS)
+  WiFi.persistent(false);
+  { int n = nvstidy::run(); if (n) Serial.printf("[os] nvs: 古い記録を %d 項目消した\n", n); }
 #endif
   selfUpdateEarly();   // 自己更新の写しで動くときの起動の回数（画面の部品より前。新しい版が初期化で落ちても factory へ戻れる）
   auto c = M5.config();

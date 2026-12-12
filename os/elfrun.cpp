@@ -1,3 +1,5 @@
+#include "esp_sleep.h"
+#include "esp_rtc_time.h"
 #include "elfrun.h"
 #include <esp_attr.h>
 #include <esp_heap_caps.h>
@@ -35,10 +37,18 @@ void request(const char *id, uint8_t where) {
   Preferences p;
   if (p.begin("cdlaunch", false)) {
     p.putString("osreq", String((int)where) + "|" + id);
+    p.putULong64("osrt", esp_rtc_get_time_us());   // 再起動の直前の RTC の時刻（起動にかかった時間を測る。main.cpp の osRunEarly）
     p.end();
   }
-  esp_restart();
-  for (;;) {}
+  fastRestart();
+}
+
+// 速い再起動: 1ms の deep sleep から起きる。ブートローダーは deep sleep から起きるときだけ像の検査（4MB の sha256）を飛ばすので
+// （sdkconfig の BOOTLOADER_SKIP_VALIDATE_IN_DEEP_SLEEP=1）、esp_restart より約 1.4 秒速い（2026-12-12 CoreS3 実測 boot=1536ms）
+void fastRestart() {
+  Serial.flush();
+  esp_sleep_enable_timer_wakeup(1000);
+  esp_deep_sleep_start();
 }
 
 bool take(Req &out) {

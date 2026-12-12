@@ -202,3 +202,21 @@ python3 tools/os_install.py --board stopwatch --port /dev/ttyACM0 --mac <MAC> --
   4. 16KB を超えるデータ → 素材（SD・ストリーミング。フォントは VLW）か、2 つ以上のアプリが使うなら OS の flash（ライブラリ）。
 - 内蔵 RAM を増やす足し方をしたら、ChaosHead の `bench` で速さと `internal` を確かめる。
 - Companion は自分の AP・サーバ・lwip の内部を使うので未対応（決まり 2 により、OS の登録の道に揃えて作り直す）。ChaosWatch は古い shim の写しを持つ（CoreS3 で `esp_ota_get_next_update_partition` を呼ぶ）。リポジトリの shim に揃える。
+
+## 11. 起動と処理の速さ（2026-12-12 CoreS3 で実測。測ってから入れた物だけ）
+
+起動の内訳（CoreS3・ChaosHead・SD から）。`ver` の `last=run … boot= start= scan= load= run_at=` で毎回見られる:
+
+| 段 | 前 | 今 | 何をしたか |
+|---|---|---|---|
+| 再起動（ROM・ブートローダー） | 1536ms | 約 920ms | `esp_restart` をやめ、1ms の deep sleep で起こす（`elfrun::fastRestart`）。ブートローダーは deep sleep から起きるときだけ像の sha256 の検査を飛ばす（sdkconfig `BOOTLOADER_SKIP_VALIDATE_IN_DEEP_SLEEP=1`） |
+| アプリの情報を読む | 166ms | 57ms | /apps の全部ではなく、起動するアプリの app.json だけ読む（`appstore::findOne`） |
+| ELF を SD から読む | 527ms | 398ms | SD を 40MHz に（下） |
+| 操作から ChaosHead の最初の画面 | 5.76 秒 | 4.52 秒 | 上の合計＋アプリの素材の読み込みも速くなった |
+
+- **SD は 40MHz**: Arduino の SD は 25MHz に抑えている。M5OS は `lib/SD`（写しを直した物）で 40MHz にし、読めないカードは自動で 20MHz に落とす（CRC は有効のまま）。SD はライブラリなので全アプリの素材の読み込みに効く（1.3→1.8MB/s）。それ以上は、1 ブロックごとのカードの待ちと 64 バイトずつの転送が壁。
+- **アプリは -O2**（`elfapp.py` の既定。`--flag=-Os` で戻せる）: ChaosDiving 0.8.8 の潜水 174.7→150.6ms/コマ（+16%）、描く時間 85→69ms。ELF は約 4 割大きく、読み込みが 0.2 秒ほど延びる。
+- **OS は -Os のまま**: OS とライブラリを -O2 にしても、ChaosHead +1%・ChaosDiving ±0% で、OS が 230KB 増えるだけだった（採らない）。
+- **NVS を詰まらせない**: CoreS3 の nvs は 20KB（504 項目）。Wi-Fi の部品が自分で保存する設定（99 項目）と、ランチャー時代の区画ごとの記録（約 90 項目）で 470 項目が埋まり、OS の記録が書けなくなっていた（アプリのセーブも同じ場所）。OS は起動のたびに古い記録だけを消し（`src/nvstidy.h`）、`WiFi.persistent(false)` で Wi-Fi の設定を書かない。287 項目に減った。アプリのセーブには触らない。
+- **ELF とネイティブで速さは同じ**（ChaosDiving の潜水: ELF 5.1fps・ネイティブ 5.2fps、ChaosHead: 16.4・16.6fps）。遅いアプリは、まずアプリの側の内訳（描く・音・送る）を見る。
+- まだの手: 再起動の残りの約 0.9 秒の内訳、画面の帯ごとの描画と DMA の重ね（ライブラリの共通の部品の候補）、PSRAM の絵を内蔵 RAM に写して描く。

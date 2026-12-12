@@ -13,7 +13,10 @@ struct Req {
 };
 
 // 次の起動でアプリを実行する要求を残して再起動する
-[[noreturn]] void request(const char *id, uint8_t where);
+[[noreturn]] // 速い再起動（像の検査を飛ばす。elfrun.cpp）
+[[noreturn]] void fastRestart();
+
+void request(const char *id, uint8_t where);
 // 起動の最初に 1 回呼ぶ。要求があれば out に入れて true（要求は消す）
 bool take(Req &out);
 
