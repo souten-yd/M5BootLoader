@@ -119,7 +119,7 @@ extern "C" int app_main(int argc, char **argv) {   // argv[0] = id・argv[1] = �
 - `thread_local` は使えない（elf_loader が TLS の再配置を読めず「info=51 is not supported」で起動しない）。1 つのタスクだけが使うなら `--flag=-Dthread_local=` で static にする（KarageDungeon）。
 - `std::map`・`std::set`・`new[]/delete[]`・libgcc の算術の補助は公開している（2026-12-12 に足した）。
 - 自分の OTA（`Update`）を持たない。アプリから app の区画・otadata への書き込みと `esp_ota_begin` は OS が止める（2.4）。
-- **スタック**: 既定は OS の loop のタスク（16KB）で動く。足りないアプリは `app.json` の `"stack"`（バイト。`sdctl push-elf --stack 32768`）を書く。16KB より大きいと、内蔵 RAM の一番大きい塊を避けた別のタスクで動かす（画面のフレームバッファを内蔵に取るアプリの邪魔をしない）。ChaosDiving 32KB・ChaosWatch 24KB。あふれると `Stack canary watchpoint triggered` で落ちる（どの関数かは 4.4）。
+- **スタック**: 既定は OS の loop のタスク（16KB）で動く。足りないアプリは `app.json` の `"stack"`（バイト。`sdctl push-elf --stack 32768`）を書く。16KB より大きいと、内蔵 RAM の一番大きい塊を避けた別のタスクで動かす（画面のフレームバッファを内蔵に取るアプリの邪魔をしない）。ChaosDiving 32KB・ChaosWatch 24KB。あふれると `Stack canary watchpoint triggered` で落ちる（どの関数かは 4.3）。
 - コードが 256KB を超える ELF は、定数を関数の近くに置く（`elfapp.py` が `-mtext-section-literals` を付ける。付けないと `l32r: literal target out of range` でリンクが落ちる）。
 - ELF の中の記号は隠す（`-fvisibility=hidden`）。OS と同じ名前の大域の記号は OS の方に結ばれる。
 
@@ -134,7 +134,7 @@ python3 tools/elfapp.py --env os_stopwatch --out out.elf apps/hello/hello.cpp   
 - OS に無いフォント（ゴシック 28・32 など）は、`elfapp.py` が `lgfx_fonts.cpp` の定義の行からフォントの物をアプリの中に作り、データを Fonts/ の部品から切り出す（2.6）。
 - 既存のアプリの状況は 1 章の表。ソースは各リポジトリのまま（このリポジトリには入口 `apps/<id>/entry.cpp` と `tools/build_apps.sh` の旗だけを置く）。
 
-### 4.4 落ちたとき（どの関数か）
+### 4.3 落ちたとき（どの関数か）
 
 OS は実行の直前に `[os] elf entry=0x…` を出す。Backtrace の ELF の中の番地（OS の firmware.elf で `??` になるもの）は:
 ```bash
@@ -142,7 +142,7 @@ python3 tools/elfaddr.py .pio/elfapp/<id>-<機種>.elf.unstripped 0x<entry> "<Ba
 ```
 OS の側の番地は `xtensa-esp32s3-elf-addr2line -pfiaC -e .pio/build/os_<機種>/firmware.elf`。
 
-### 4.3 入れる
+### 4.4 入れる
 
 ```bash
 python3 tools/sdctl.py push-elf <id> out.elf --name 名前 --version 1.0 [--flash] [--launch] --port /dev/ttyACMx
