@@ -31,7 +31,15 @@ def main():
     ap.add_argument('out_s')
     ap.add_argument('out_txt')
     ap.add_argument('--nm', default='xtensa-esp32s3-elf-nm')
+    ap.add_argument('--only', help='公開する記号をこの応答ファイル（gen_keep.py の -Wl,-u,<記号>）の範囲に絞る＝ライブラリ（os/library.txt）だけを見せる')
+    ap.add_argument('--runtime', action='append', default=[], help='OS が既に持っていれば公開する実行時の書庫（libstdc++・libc。コンパイラが勝手に呼ぶ物）')
     a = ap.parse_args()
+    allow = None
+    if a.only:
+        allow = {l.strip()[len('-Wl,-u,'):] for l in open(a.only) if l.startswith('-Wl,-u,')}
+        for lib in a.runtime:
+            o = subprocess.run([a.nm, '--defined-only', '-g', lib], capture_output=True, text=True).stdout
+            allow.update(p[2] for p in (l.split() for l in o.splitlines()) if len(p) == 3)
     out = subprocess.run([a.nm, '--defined-only', '-g', a.elf], check=True, capture_output=True, text=True).stdout
     names = set()
     for line in out.splitlines():
@@ -42,6 +50,8 @@ def main():
         if typ not in 'TDBRWVAtdbr' or typ in 'tdbr':
             continue
         if not SAFE.match(name) or name.startswith(SKIP_PREFIX):
+            continue
+        if allow is not None and name not in allow:
             continue
         names.add(name)
     names = sorted(names, key=lambda s: s.encode())

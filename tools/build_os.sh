@@ -15,8 +15,9 @@ libm="$tc/xtensa-esp-elf/lib/esp32s3/no-rtti/libm.a"
 # PSRAM の種類で ESP-IDF の書庫の置き場が違う（StopWatch は OPI、CoreS3 は QSPI。platformio.ini の memory_type と同じ）
 mem="qio_opi"; [ "$board" = cores3 ] && mem="qio_qspi"
 idfl="$HOME/.platformio/packages/framework-arduinoespressif32-libs/esp32s3"
-idf=(--idf "$idfl/$mem/libfreertos.a")
-for n in heap esp_timer esp_ringbuf log esp_driver_gpio esp_driver_i2s esp_driver_ledc esp_driver_spi esp_driver_i2c nvs_flash; do idf+=(--idf "$idfl/lib/lib$n.a"); done
+# 公開するかどうかは os/library.txt が部品ごとに決める（ここは候補の書庫を渡すだけ）
+idf=(--archive "$idfl/$mem/libfreertos.a")
+for n in heap esp_timer; do idf+=(--archive "$idfl/lib/lib$n.a"); done
 gen_s="$root/os/gen/exports_${board}.S"
 keep="$root/os/gen/keep_${board}.rsp"
 b="$root/.pio/build/$env"
@@ -25,12 +26,14 @@ rm -f "$gen_s" "$keep"
 "$pio" run -e "$env"
 libgcc="$tc/lib/gcc/xtensa-esp-elf/14.4.0/esp32s3/no-rtti/libgcc.a"
 [ -f "$libgcc" ] || libgcc="$(ls "$tc"/lib/gcc/xtensa-esp-elf/*/esp32s3/no-rtti/libgcc.a | head -1)"
-python3 tools/gen_keep.py "$b" "$keep" --nm "$nm" --libm "$libm" --libgcc "$libgcc" "${idf[@]}"
+python3 tools/gen_keep.py "$b" "$keep" --nm "$nm" --archive "$libm" --archive "$libgcc" "${idf[@]}"
 "$pio" run -e "$env"
-python3 tools/gen_exports.py "$b/firmware.elf" "$gen_s" "$b/exports.txt" --nm "$nm"
+rtl="$tc/xtensa-esp-elf/lib/esp32s3/no-rtti"
+only=(--only "$keep" --runtime "$rtl/libstdc++.a" --runtime "$rtl/libc.a")
+python3 tools/gen_exports.py "$b/firmware.elf" "$gen_s" "$b/exports.txt" --nm "$nm" "${only[@]}"
 "$pio" run -e "$env"
 # 3 回目のリンクで公開の記号が消えていないか（表に載せた記号が全部あるか）を確かめる
-python3 tools/gen_exports.py "$b/firmware.elf" /dev/null "$b/exports.check.txt" --nm "$nm"
+python3 tools/gen_exports.py "$b/firmware.elf" /dev/null "$b/exports.check.txt" --nm "$nm" "${only[@]}"
 missing="$(LC_ALL=C comm -23 "$b/exports.txt" "$b/exports.check.txt" | head -5)"
 if [ -n "$missing" ]; then echo "3 回目に消えた記号: $missing" >&2; exit 1; fi
 ls -l "$b/firmware.bin"
