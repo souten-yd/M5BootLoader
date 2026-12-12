@@ -73,6 +73,9 @@ Result run(const uint8_t *buf, size_t len, const char *id, const char *board, ui
   strncpy(a0, id, sizeof(a0) - 1); a0[sizeof(a0) - 1] = 0;
   strncpy(a1, board, sizeof(a1) - 1); a1[sizeof(a1) - 1] = 0;
   char *argv[] = {a0, a1, nullptr};
+  // 落ちたときに ELF の中の番地を引けるように、入口の番地を出す（tools/elfaddr.py が使う）
+  Serial.printf("[os] elf entry=%p\n", (void *)elf.entry);
+  Serial.flush();
   g_running = true;
   uint32_t t1 = millis();
   if (stackBytes == 0) {   // 呼んだタスク（Arduino の loop のタスク）でそのまま動かす。別のスタックを内蔵 RAM に取らない

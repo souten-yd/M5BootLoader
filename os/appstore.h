@@ -22,6 +22,7 @@ enum class Where : uint8_t { Flash = 0, Sd = 1 };
 
 struct App : sdcat::App {
   Where where = Where::Flash;
+  uint32_t stack = 0;   // app.json の "stack"（バイト）。0 なら OS の loop のタスク（16KB）でそのまま動かす（docs/os.md 3 章）
 };
 
 constexpr uint32_t kMinElf = 1024;
@@ -90,6 +91,7 @@ inline bool scanOne(Where w, std::vector<App> &out) {
     a.description = doc["description"] | "";
     a.icon = sdcat::decodeIcon(doc["icon"] | "");
     a.color = doc["color"] | "";
+    a.stack = doc["stack"] | 0;
     if (a.name.empty()) a.name = id;
     if (a.version.empty() || !vs) continue;
     out.push_back(a);

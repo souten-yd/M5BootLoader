@@ -27,7 +27,8 @@ case $app in
       apps/chaoswatch/entry.cpp "$src/src/main.cpp" "$src"/src/hal/*.cpp $(find "$src/lib/chaoscore/src" -name '*.cpp');;
   karage)      # env {cores3,stopwatch}-launcher。素材の header（out/<機種>/builtin_assets.h）を先に作る
     (cd "$src" && python3 tools/assets/build.py >/dev/null)
-    run -D APP_BOARD_$U=1 -D APP_LAUNCHER=1 -D CORE_DEBUG_LEVEL=1 --flag=-ffp-contract=off \
+    # MapGen.cpp の static thread_local は 1 つのタスクだけが使う。ELF は TLS の再配置（51）を読めないので static にする
+    run -D APP_BOARD_$U=1 -D APP_LAUNCHER=1 -D CORE_DEBUG_LEVEL=1 --flag=-ffp-contract=off --flag=-Dthread_local= \
       -I "$src/core" -I "$src/ui" -I "$src/src" -I "$src/shim" -I "$src/out/$dev" \
       apps/karage/entry.cpp "$src/src/main.cpp" "$src"/core/*.cpp "$src"/ui/*.cpp;;
   chaosdiving) # env {cores3,stopwatch}-launcher。include/generated_palette.h を先に作る

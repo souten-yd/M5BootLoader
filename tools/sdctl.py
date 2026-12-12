@@ -394,6 +394,7 @@ def push_elf(a, t):
     if a.description: meta["description"] = a.description
     if a.icon: meta["icon"] = icon_b64(a.icon)
     if a.color: meta["color"] = a.color if a.color.startswith("#") else "#" + a.color
+    if a.stack: meta["stack"] = a.stack
     base = ("/ffat" if a.flash else "") + "/apps/%s/" % id_
     t.put_file(base + "app.elf", elfp)
     t.put_bytes(base + "app.json", json.dumps(meta, ensure_ascii=False).encode())
@@ -425,6 +426,7 @@ def main():
     ap.add_argument("--install", action="store_true")
     ap.add_argument("--flash", action="store_true", help="push-elf: CoreS3 の本体の FAT へ置く（既定は SD。StopWatch は常に本体）")
     ap.add_argument("--launch", action="store_true", help="push-elf: 置いたら起動する")
+    ap.add_argument("--stack", type=int, default=0, help="push-elf: アプリのスタック（バイト）。16KB より大きいときだけ別のタスクで動かす")
     ap.add_argument("--delete-extra", action="store_true"); ap.add_argument("--verify", action="store_true"); ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--last", nargs="*", help="sync で最後に送るファイル（SD のフォルダからの相対）")
     ap.add_argument("--size", type=int, default=1 << 20)

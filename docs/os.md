@@ -20,6 +20,19 @@
 
 StopWatch（2026-12-12）。速さが揃ったのは 3 章の内蔵 RAM の直しの後（直す前は 16.0fps）。
 
+**CoreS3**（2026-12-12・SD から起動・素材も SD）: ChaosHead 16.4fps（同じ機器のネイティブ 16.6fps＝98.5%）。SD からの読み込みは 0.5〜0.7 秒（本体の FAT は 0.1〜0.2 秒）。
+
+既存の 6 アプリの実機の起動（2026-12-12）:
+
+| アプリ | StopWatch（本体） | CoreS3（SD） | 備考 |
+|---|---|---|---|
+| ChaosHead 0.4.3 | 18.3fps | 16.4fps | |
+| ChaosDiving 0.8.7 | 起動 | 起動（タイトルまで） | stack 32KB |
+| SplashBox | 36fps | 起動 | フォント 28・32 はアプリが持つ |
+| ChaosWatch | 34fps | 61fps | stack 24KB |
+| KarageDungeon | 起動 | 起動 | `thread_local` を static に |
+| Companion | — | — | 自分の OTA と Wi-Fi の画面を持つ。役割の整理が要る（まだ） |
+
 ## 2. 全体の形
 
 ```
@@ -71,7 +84,8 @@ StopWatch（2026-12-12）。速さが揃ったのは 3 章の内蔵 RAM の直�
 
 ### 2.6 フォント
 
-OS はゴシックの 12・16・20・24 だけを持つ。ほかの大きさ（28・32・P 系・DejaVu など）はアプリが自分の ELF に持つ必要があるが、**今の `tools/elfapp.py` の FALLBACK は `lgfx_fonts.cpp.o` を丸ごと取るため ld が落ちる**（2026-12-12・SplashBox・Companion）。直すまでは、OS の `KEEP_FONTS` に足すか、アプリが 12〜24 を使う。
+OS が公開するのは、ゴシックの 12・16・20・24、プロポーショナルのゴシック 16・20・24・28（OS の画面が使うので大きさは増えない）、DejaVu 9・12・18・24・40・56・72。
+ほかのフォント（ゴシック 28・32 など）は、`tools/elfapp.py` がアプリの中に作る: `lgfx_fonts.cpp` の `const U8g2font 名前 = { データ };` の行から物の定義を生成し（`fonts_gen.cpp`）、データ（`lgfx_font_japan_gothic_28` など）は Fonts/ の部品から `ld -r --gc-sections` で切り出す。`lgfx_fonts.cpp.o` を丸ごと取ると、vtable が OS を指していて ld が内部エラーで落ちる（2026-12-12）。
 
 ## 3. 内蔵 RAM の決まり（速さはここで決まる）
 
@@ -101,9 +115,12 @@ extern "C" int app_main(int argc, char **argv) {   // argv[0] = id・argv[1] = �
 }
 ```
 - `M5.begin()`・Wi-Fi・SD はアプリが自分で始めてよい（ネイティブと同じソースのまま動く）。
-- 例外・RTTI・`thread_local` は使えない（Arduino の libstdc++ が no-rtti。`__cxa_thread_atexit` は公開していない）。
-- `std::map`・`std::set`（`_Rb_tree_*`）は今は公開していない（KarageDungeon が要る・2026-12-12）。
-- 自分の OTA（`Update`）を持たない。otadata は触っても無効（2.4）。
+- 例外・RTTI は使えない（Arduino の libstdc++ が no-rtti）。
+- `thread_local` は使えない（elf_loader が TLS の再配置を読めず「info=51 is not supported」で起動しない）。1 つのタスクだけが使うなら `--flag=-Dthread_local=` で static にする（KarageDungeon）。
+- `std::map`・`std::set`・`new[]/delete[]`・libgcc の算術の補助は公開している（2026-12-12 に足した）。
+- 自分の OTA（`Update`）を持たない。アプリから app の区画・otadata への書き込みと `esp_ota_begin` は OS が止める（2.4）。
+- **スタック**: 既定は OS の loop のタスク（16KB）で動く。足りないアプリは `app.json` の `"stack"`（バイト。`sdctl push-elf --stack 32768`）を書く。16KB より大きいと、内蔵 RAM の一番大きい塊を避けた別のタスクで動かす（画面のフレームバッファを内蔵に取るアプリの邪魔をしない）。ChaosDiving 32KB・ChaosWatch 24KB。あふれると `Stack canary watchpoint triggered` で落ちる（どの関数かは 4.4）。
+- コードが 256KB を超える ELF は、定数を関数の近くに置く（`elfapp.py` が `-mtext-section-literals` を付ける。付けないと `l32r: literal target out of range` でリンクが落ちる）。
 - ELF の中の記号は隠す（`-fvisibility=hidden`）。OS と同じ名前の大域の記号は OS の方に結ばれる。
 
 ### 4.2 作る
@@ -114,7 +131,16 @@ tools/build_apps.sh chaoshead <ChaosHead の checkout> stopwatch     # 既存の
 python3 tools/elfapp.py --env os_stopwatch --out out.elf apps/hello/hello.cpp   # 新しいアプリ
 ```
 - `elfapp.py` は OS と同じ旗・同じヘッダ（`pio project metadata`）で翻訳し、`-fPIC -nostdlib -shared -e app_main` でリンクする。**OS が公開していない記号を使っていたら、ビルドで止まって一覧を出す**（照合が関門。表は名前を持たないので、実機では見つけられない）。
-- 既存のアプリの ELF 化の状況（2026-12-12）: ChaosHead（StopWatch・実機で 18.3fps）・ChaosDiving（両機種のリンクまで）・ChaosWatch（StopWatch のリンクまで）。SplashBox（フォント）・KarageDungeon（`_Rb_tree`・`thread_local`）・Companion（フォント・WebServer・自分の OTA）は記号が足りない。
+- OS に無いフォント（ゴシック 28・32 など）は、`elfapp.py` が `lgfx_fonts.cpp` の定義の行からフォントの物をアプリの中に作り、データを Fonts/ の部品から切り出す（2.6）。
+- 既存のアプリの状況は 1 章の表。ソースは各リポジトリのまま（このリポジトリには入口 `apps/<id>/entry.cpp` と `tools/build_apps.sh` の旗だけを置く）。
+
+### 4.4 落ちたとき（どの関数か）
+
+OS は実行の直前に `[os] elf entry=0x…` を出す。Backtrace の ELF の中の番地（OS の firmware.elf で `??` になるもの）は:
+```bash
+python3 tools/elfaddr.py .pio/elfapp/<id>-<機種>.elf.unstripped 0x<entry> "<Backtrace の行>"
+```
+OS の側の番地は `xtensa-esp32s3-elf-addr2line -pfiaC -e .pio/build/os_<機種>/firmware.elf`。
 
 ### 4.3 入れる
 
@@ -160,6 +186,7 @@ python3 tools/os_install.py --board stopwatch --port /dev/ttyACM0 --mac <MAC> --
 ## 9. まだのこと
 
 - ControlDeck の目録に `elf` と OS の配信（`kind=m5os`）を足す。各アプリの CI で `*-stopwatch.elf`・`*-cores3.elf` を Release に添える。
-- 公開の記号を足す: `_Rb_tree_*`・`__atomic_exchange_1`・`esp_ota_get_partition_description`・フォント（2.6）。
-- CoreS3 の実機の確認（2026-12-12 に OS を書いた。アプリはまだ置いていない）。
+- Companion の ELF 化（自分の OTA・Wi-Fi の設定の画面を OS と分ける）。
+- SD からの読み込みを速くする（今 0.5〜0.7 秒。SD の SPI 20MHz）。
+- Wi-Fi のつなぎ直しを速くする（前回のアクセスポイント・チャンネルを覚える）。
 - 画面の文言（「ランチャー」「区画」）を OS 向けに直す。
