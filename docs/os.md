@@ -21,7 +21,7 @@
 | 戦闘の速さ（`bench 20`・stage 100・絵と Wi-Fi あり） | 17.9fps（描画 35.9ms） | **18.3fps**（描画 35.0ms）＝ネイティブの 102% |
 | 入れられる本数 | 面の空きで 3〜4 本 | 置き場（本体 FAT 6.8MB・CoreS3 は SD）の空きだけ |
 
-StopWatch（2026-12-12）。速さが揃ったのは 3 章の内蔵 RAM の直しの後（直す前は 16.0fps）。
+StopWatch（2026-12-12）。速さが揃ったのは内蔵 RAM の直しの後（perf-checklist.md 21 章）（直す前は 16.0fps）。
 
 **CoreS3**（2026-12-12・SD から起動・素材も SD）: ChaosHead 16.4fps（同じ機器のネイティブ 16.6fps＝98.5%）。SD からの読み込みは 0.5〜0.7 秒（本体の FAT は 0.1〜0.2 秒）。
 
@@ -90,20 +90,9 @@ StopWatch（2026-12-12）。速さが揃ったのは 3 章の内蔵 RAM の直�
 OS が公開するのは、ゴシックの 12・16・20・24、プロポーショナルのゴシック 16・20・24・28（OS の画面が使うので大きさは増えない）、DejaVu 9・12・18・24・40・56・72。
 ほかのフォント（ゴシック 28・32 など）は、`tools/elfapp.py` がアプリの中に作る: `lgfx_fonts.cpp` の `const U8g2font 名前 = { データ };` の行から物の定義を生成し（`fonts_gen.cpp`）、データ（`lgfx_font_japan_gothic_28` など）は Fonts/ の部品から `ld -r --gc-sections` で切り出す。`lgfx_fonts.cpp.o` を丸ごと取ると、vtable が OS を指していて ld が内部エラーで落ちる（2026-12-12）。
 
-## 3. 内蔵 RAM（速さはここで決まる・理由と記録）
+## 3. 内蔵 RAM
 
-ChaosHead は画面のフレームバッファ（320×240×2 = 153.6KB）を**内蔵 RAM の 1 つの塊**に取れないと PSRAM に置き、描画が 10% 以上遅くなる。決まり（AGENTS.md 5 章）の理由と記録:
-
-1. **アプリはまっさらな状態で始める**: 起動の要求は再起動をまたぎ、OS の画面・Wi-Fi・FAT を作る前に実行する。OS の作業用の大きなバッファは `src/psbuf.h` の `PSBUF`（M5OS では初めて使うときに PSRAM に取る）。4KB 以上の静的な配列を足さない。
-2. **アプリ用に別のスタックを内蔵 RAM に取らない**: 一番大きい塊から 32KB を取られて、153.6KB が入らなくなった（実測）。loop のタスク（16KB）でそのまま動かす。
-3. **公開の範囲に、使わない部品を入れない**（その静的な領域が内蔵 RAM を食う）。足すときは `xtensa-esp32s3-elf-size -A firmware.elf` の `.dram0.bss`・`.iram0.text` を前後で比べる。
-4. 測るのは実機の `bench`（ChaosHead）と、OS の `ver` に出る直前の記録（`last=run <id> … internal=… largest=…`）。
-
-| 版（StopWatch） | IRAM | DRAM（data+bss） | 起動時の最大の塊 | ChaosHead |
-|---|---|---|---|---|
-| 最初 | 125KB | 134KB | — | 16.3fps（画面 PSRAM） |
-| TinyUSB・BT を外す | 104KB | 100KB | 172KB | 16.2fps（32KB のタスクに取られる） |
-| loop で実行・PSBUF・FAT を閉じる | 104KB | 67KB | — | **18.3fps（画面 内蔵）** |
+速さとメモリの話は [perf-checklist.md](perf-checklist.md) の 1 本にまとめた（E 章・21 章）。
 
 ## 4. アプリの作り方（ELF）
 
@@ -211,22 +200,6 @@ python3 tools/os_install.py --board stopwatch --port /dev/ttyACM0 --mac <MAC> --
 - 内蔵 RAM を増やす足し方をしたら、ChaosHead の `bench` で速さと `internal` を確かめる。
 - Companion は自分の AP・サーバ・lwip の内部を使うので未対応（決まり 2 により、OS の登録の道に揃えて作り直す）。ChaosWatch は古い shim の写しを持つ（CoreS3 で `esp_ota_get_next_update_partition` を呼ぶ）。リポジトリの shim に揃える。
 
-## 11. 起動と処理の速さ（2026-12-12 CoreS3 で実測。測ってから入れた物だけ）
+## 11. 起動と処理の速さ
 
-起動の内訳（CoreS3・ChaosHead・SD から）。`ver` の `last=run … boot= start= scan= load= run_at=` で毎回見られる:
-
-| 段 | 前 | 今 | 何をしたか |
-|---|---|---|---|
-| 再起動（ROM・ブートローダー） | 1536ms | 約 920ms | `esp_restart` をやめ、1ms の deep sleep で起こす（`elfrun::fastRestart`）。ブートローダーは deep sleep から起きるときだけ像の sha256 の検査を飛ばす（sdkconfig `BOOTLOADER_SKIP_VALIDATE_IN_DEEP_SLEEP=1`） |
-| アプリの情報を読む | 166ms | 57ms | /apps の全部ではなく、起動するアプリの app.json だけ読む（`appstore::findOne`） |
-| ELF を SD から読む | 527ms | 398ms | SD を 40MHz に（下） |
-| 操作から ChaosHead の最初の画面 | 5.76 秒 | 4.52 秒 | 上の合計＋アプリの素材の読み込みも速くなった |
-
-- **SD は 40MHz**: Arduino の SD は 25MHz に抑えている。M5OS は `lib/SD`（写しを直した物）で 40MHz にし、読めないカードは自動で 20MHz に落とす（CRC は有効のまま）。SD はライブラリなので全アプリの素材の読み込みに効く（1.3→1.8MB/s）。それ以上は、1 ブロックごとのカードの待ちと 64 バイトずつの転送が壁。
-- **アプリは -O2**（`elfapp.py` の既定。`--flag=-Os` で戻せる）: ChaosDiving 0.8.8 の潜水 174.7→150.6ms/コマ（+16%）、描く時間 85→69ms。ELF は約 4 割大きく、読み込みが 0.2 秒ほど延びる。
-- **OS は -Os のまま**: OS とライブラリを -O2 にしても、ChaosHead +1%・ChaosDiving ±0% で、OS が 230KB 増えるだけだった（採らない）。
-- **NVS を詰まらせない**: CoreS3 の nvs は 20KB（504 項目）。Wi-Fi の部品が自分で保存する設定（99 項目）と、ランチャー時代の区画ごとの記録（約 90 項目）で 470 項目が埋まり、OS の記録が書けなくなっていた（アプリのセーブも同じ場所）。OS は起動のたびに古い記録だけを消し（`src/nvstidy.h`）、`WiFi.persistent(false)` で Wi-Fi の設定を書かない。287 項目に減った。アプリのセーブには触らない。
-- **ELF とネイティブで速さは同じ**（ChaosDiving の潜水: ELF 5.1fps・ネイティブ 5.2fps、ChaosHead: 16.4・16.6fps）。遅いアプリは、まずアプリの側の内訳（描く・音・送る）を見る。
-- **shim の SD の読み込みは開いたファイルを 1 つ持ち続ける**（`shim/launcher_assets.h` の `SdSource::openCached`）: 前は読むたびに `SD.open`（フォルダをたどる）していた。音楽を少しずつ読む ChaosDiving で、音の処理が 1 コマ 19.7→7.1ms。書くとき（`put`）と読めなかったときは閉じる。アプリは shim を写し直せば効く。
-- **アプリの描く面は内蔵 RAM に、起動の最初に取る**: Wi-Fi・音の箱・素材の読み込みの後では内蔵 RAM が細切れで、320×240（154KB）が PSRAM に落ちる。ChaosDiving で素材の道が SD と決まった直後に取ると、同じ潜水で 9.5→11.7fps（PSRAM への描き込みは遅い・3 章）。SD が無い（Wi-Fi で素材を取る）ときは Wi-Fi の分を残すため取らない。
-- まだの手: 再起動の残りの約 0.9 秒の内訳、画面の帯ごとの描画と DMA の重ね（ライブラリの共通の部品の候補）、PSRAM の絵を内蔵 RAM に写して描く。
+[perf-checklist.md](perf-checklist.md) の 22 章へ移した（軽量化の文書を 1 本にするため・2026-12-14）。

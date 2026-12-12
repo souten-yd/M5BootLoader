@@ -582,24 +582,7 @@ StopWatch と CoreS3 で共通の「正本（目録・SD）と面（キャッシ
 
 ### 18.6 大きさと描く時間
 
-- 像（firmware.bin）: StopWatch 2,463,168 バイト・CoreS3 2,489,744 バイト（上限 2,883,584）。font は増やしていない。
-- **host の時間は実機の時間を表さない。** 2026-12-08 の CoreS3 実測で、host では 28µs のホームが実機では compose 135ms・push 31ms だった（4800 倍）。**描く時間は必ず実機の `perf` で測る。** `uishot --bench` は時間の代わりに「1 コマの仕事の量」を出す（前後の比べ用）。
-- **実測で分かった原因（CoreS3・80MHz）: PSRAM のスプライトへの書き込みそのものが遅い。** 320×240 の塗りつぶしだけで 37ms（約 4MB/s）、56px のアイコン 1 つを作り置きから写すだけで 5ms（直に描くのと同じ）、16px の 1 行に 9ms。font を flash からたどる時間は主因ではなかった（RAM の font 9.3ms・flash の font 10.4ms）。最初の見立て（font）は外れで、font の作り置きだけを入れた版はほぼ速くならなかった（compose 123〜128ms）。
-- 対策（`src/main.cpp`・`src/draw.h`・`src/fastfont.h`）:
-  - **CoreS3 は、内蔵 RAM の帯 1 本に帯ごとに描く**（`board::kStripRender`・`paint`）。内蔵 RAM に全画面（150KB）は置けないので、320×80（51KB）の帯を 1 本だけ持ち、画面を上から 3 本に分けて「同じ描画をもう一度走らせて → 送る」。`cv` は全画面の大きさのまま、切り抜きを帯に合わせ、メモリの先頭を帯の分だけずらす（帯の外へは切り抜きで書かれない）。一部だけ直すとき（押した手応え・分の変わり目・選択の移動・下の帯・進み具合）も、その範囲を含む帯だけ同じように描いて送る。前の絵は持たない。帯を確保できなければ、PSRAM の全画面のスプライトへ落ちる。
-  - **StopWatch は、PSRAM の全画面のスプライトのまま、変わった所だけ描いて送る**（466×466 は帯では回数が多い。実測してから決める）。ホームの滑りの途中はアイコンの帯だけ（`draw::Part`・`renderHome`）、分の変わり目は上の帯だけ、一覧・時計の選択の移動は 2 行だけ（`renderMove`）、進み具合・自動起動の前の画面は輪の伸びた分と数字だけ（`draw::Dirty`）。スプライトに別の画面が載っているとき・知らせを消した直後は、必ず全部描く（`draw::shown()`・`fullNext`）。
-  - **描く間だけ CPU を 240MHz に上げ、終わったら 80MHz に戻す**（`cpuFast`・`cpuSlow`。2026-12-08 司令塔の判断）。上げるのは描画の入口、戻すのは `loop()` の先頭（滑りの途中は戻さない）と `showProgress` の終わり（その後の Wi-Fi・書き込みは 80MHz）。止まっている間は 80MHz。
-  - アイコンは 1 回だけ小さなスプライトへ描いて持つ（`draw::cachedTile`。PSRAM）。カルーセルは 3 段（128・76・48）で持ち、手の空いたコマで先に作る（`draw::warmCarousel`）。
-  - font は使った字だけ内蔵 RAM に写す（`fastfont.h`。全画面を描いた後で約 35KB・上限 約 45KB・空きが 64KB を切ったら増やさない）。主因ではなかったが、flash をたどらない分は軽い。
-  - 輪は自前で描く（`draw::ring`。行ごとの横線・伸びた分だけ描ける）。
-  - `uishot --check` が 1 画素ずつ確かめる: 帯ごとに描いた絵＝全画面へ 1 回で描いた絵（帯の外へ書いていないことも）／部分だけ描いたコマ＝全部描いたコマ／RAM の font ＝元の font。
-- CoreS3 は全画面を送るだけで 31ms かかる（SPI の速さ）。全部描き直すコマは 31ms ＋ 描く時間（3 本分）になる。
-- `perf`（USB シリアル）の読み方（240MHz に上げて測る）:
-  - `perf screen=… compose_us push_us frame_us cpu_mhz strip`: 全部描き直すコマ。compose = 描くだけ・push = 送るだけ・frame = 実際の 1 コマ（`render`）。strip = 帯の行数（0 は全画面のスプライト）。
-  - `perf cpu up_us down_us compose_80mhz_us`: 80⇔240MHz の切り替えの時間と、80MHz のままで描いたときの compose。
-  - `perf parts fill_us icon_cached_us icon_direct_us text_ram_us text_flash_us text_width_us`: 内訳（帯ごとの方式では帯 1 本の中で測る）。
-  - `perf work …`: 1 コマの字の数・flash をたどった回数・アイコンを描き直した数（温まった後は 0）・RAM の使用量・内蔵 RAM の空き。
-  - `perf slide`（StopWatch のホーム）・`perf press`（CoreS3 のホーム）・`perf minute`・`perf move`（一覧・時計）・`perf progress`: 部分だけ描き直すコマ（実際の描画の関数を呼ぶ）。操作の途中の 1 コマの時間はこちら。
+[perf-checklist.md](perf-checklist.md) の 23 章へ移した（軽量化の文書を 1 本にするため・2026-12-14）。
 
 ### 18.7 実機で確かめること
 
