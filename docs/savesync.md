@@ -87,4 +87,6 @@ ChaosHead のセーブで、往復の転送を確かめた。
 
 - **同期を入れる前に、両方の機器のセーブを比べる。** 初めての同期では、手元に中身があれば手元が最新になる（前の版は ControlDeck の履歴）。進んでいない方の機器で先に同期を入れると、その中身が最新になる。進んでいる方を先に送るか、`save import` で揃えてから入れる。
 - **PC からファイルを取り込むときの落とし穴（CoreS3）。** USB のポートを開くと機器が起動し直し、2.5 秒後の自動の同期が `/saves/<id>.cdsv` を今のセーブで書き直す。PC が置いたファイルは `.prev` に回る。置いた後にポートを開いたら `save import <id> prev` で取り込む。
+- **アプリを置くとき（`tools/sdctl.py push-elf`）**: `--save-sync`・`--save-exclude k1,k2`（`--save-sync` を含む）で app.json に `save` を入れる。どれも無ければ、機器の上の今の app.json の `save` を引き継ぐ（置き直しで同期の設定が消えない）。外すときは `--no-save-sync`。
+- ChaosDiving（a・b の 2 枠・guide1 を同期、sound は機器ごと）も 2026-12-12 に同期へ入れた。進んでいた CoreS3（day=4）を先に送り、StopWatch は CoreS3 の中身を import してから入れた（adopt）。両方の元のセーブは PC の `~/m5-save-backup-20261212/` に控えた。
 
