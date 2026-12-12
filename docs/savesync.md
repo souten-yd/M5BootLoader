@@ -90,3 +90,15 @@ ChaosHead のセーブで、往復の転送を確かめた。
 - **アプリを置くとき（`tools/sdctl.py push-elf`）**: `--save-sync`・`--save-exclude k1,k2`（`--save-sync` を含む）で app.json に `save` を入れる。どれも無ければ、機器の上の今の app.json の `save` を引き継ぐ（置き直しで同期の設定が消えない）。外すときは `--no-save-sync`。
 - ChaosDiving（a・b の 2 枠・guide1 を同期、sound は機器ごと）も 2026-12-12 に同期へ入れた。進んでいた CoreS3（day=4）を先に送り、StopWatch は CoreS3 の中身を import してから入れた（adopt）。両方の元のセーブは PC の `~/m5-save-backup-20261212/` に控えた。
 
+### 6.x 自動起動とホームを通らない道（2026-12-13 実機）
+
+- 同期が走るのは、OS のホームが出てから 2.5 秒後だけ。リセット・電源入りの自動起動、USB の `launch` ではホームを通らないので、同期は走らない。
+- 実際に起きたこと（ChaosDiving）:
+  1. StopWatch が rev 13（day=6）を送った。
+  2. そのあと CoreS3 が、取り込まないまま自動起動で遊んだ（day=5）。
+  3. CoreS3 がホームを通ったときに食い違いになり、後から同期した CoreS3 の day=5 が rev 14 になった。
+  4. StopWatch の day=6 は、ControlDeck の履歴にだけ残った。
+- 同期 1 回の時間（ホームで `save sync`・Wi-Fi の接続込み）は、両機種とも約 7.6〜7.8 秒。ControlDeck に届かないときは約 14 秒（控えだけ）。
+- 自動起動の前に取り込むと、起動がこれだけ遅くなる。入れるかは利用者が決める（未決）。
+- 試験でホームを通すには、アプリの `t back`（ChaosDiving 0.9.13〜）を使う。
+
