@@ -23,6 +23,22 @@ SKIP_MEMBER = ('USB.cpp.o', 'USBCDC.cpp.o', 'USBHost.cpp.o', 'USBMSC.cpp.o', 'Fi
                'esp32-hal-tinyusb.c.o', 'esp32-hal-bt.c.o')
 # OS に入れるフォント（よく使う大きさ）。ほかの大きさ・明朝・efont はアプリが自分の ELF に持つ（tools/elfapp.py）
 KEEP_FONTS = ['lgfxJapanGothic_%d' % n for n in (12, 16, 20, 24)]
+# OS の画面が既に使っているフォント（データは OS にあるので、公開しても大きさは増えない）と、小さい英数のフォント
+KEEP_FONTS += ['lgfxJapanGothicP_%d' % n for n in (16, 20, 24, 28)] + ['DejaVu%d' % n for n in (9, 12, 18, 24, 40, 56, 72)]
+# アプリが使う C++ の実行時の部品（libstdc++ の一部）と IDF の関数（2026-12-12 の既存アプリの ELF 化で足りなかったもの）
+EXTRA_SYMS = ['_ZSt18_Rb_tree_decrementPKSt18_Rb_tree_node_base', '_ZSt18_Rb_tree_decrementPSt18_Rb_tree_node_base',
+              '_ZSt18_Rb_tree_incrementPKSt18_Rb_tree_node_base', '_ZSt18_Rb_tree_incrementPSt18_Rb_tree_node_base',
+              '_ZSt20_Rb_tree_black_countPKSt18_Rb_tree_node_baseS1_', '_ZSt20_Rb_tree_rotate_leftPSt18_Rb_tree_node_baseRS0_',
+              '_ZSt21_Rb_tree_rotate_rightPSt18_Rb_tree_node_baseRS0_', '_ZSt28_Rb_tree_rebalance_for_erasePSt18_Rb_tree_node_baseRS_',
+              '_ZSt29_Rb_tree_insert_and_rebalancebPSt18_Rb_tree_node_baseS0_RS_',
+              '_Znwj', '_Znaj', '_ZdlPv', '_ZdaPv', '_ZdlPvj', '_ZdaPvj', '_ZnwjRKSt9nothrow_t', '_ZnajRKSt9nothrow_t',
+              '__cxa_thread_atexit', '__cxa_guard_acquire', '__cxa_guard_release', '__cxa_guard_abort', '__cxa_pure_virtual',
+              '_ZSt17__throw_bad_allocv', '_ZSt20__throw_length_errorPKc', '_ZSt24__throw_out_of_range_fmtPKcz',
+              '_ZSt19__throw_logic_errorPKc', '_ZSt20__throw_out_of_rangePKc', '_ZSt25__throw_bad_function_callv',
+              'esp_ota_get_partition_description', 'esp_ota_get_running_partition', 'esp_ota_get_app_description',
+              'esp_ota_mark_app_valid_cancel_rollback', 'esp_core_dump_get_summary', 'esp_core_dump_image_erase',
+              'esp_core_dump_image_get', 'http_method_str',
+              '__atomic_exchange_1']   # newlib の stdatomic を丸ごと公開すると IRAM が 10KB 増える（12/12）。要る物だけ
 LIBC_EXTRA = ['atof', 'atoi', 'atol', 'strtod', 'strtof', 'strtol', 'strtoul', 'strtoll', 'strtoull', 'atexit', 'qsort', 'bsearch',
               'abs', 'labs', 'div', 'rand', 'srand', 'random', 'srandom', 'snprintf', 'vsnprintf', 'sprintf', 'sscanf', 'printf',
               'puts', 'putchar', 'strcasecmp', 'strncasecmp', 'strstr', 'strchr', 'strrchr', 'strdup', 'strndup', 'strtok', 'strtok_r',
@@ -53,6 +69,7 @@ def main():
     ap.add_argument('--nm', required=True)
     ap.add_argument('--libm', required=True)
     ap.add_argument('--idf', action='append', default=[], help='公開する ESP-IDF の書庫（FreeRTOS・heap など）')
+    ap.add_argument('--libgcc', action='append', default=[], help='全部の記号を公開する補助の書庫（libgcc など）')
     a = ap.parse_args()
     syms = set()
     objs = glob.glob(os.path.join(a.build, 'lib*', '**', '*.o'), recursive=True)
@@ -68,6 +85,9 @@ def main():
     for lib in a.idf:
         syms.update(defined(a.nm, lib))
     syms.update(LIBC_EXTRA)
+    syms.update(EXTRA_SYMS)
+    for lib in a.libgcc:   # 算術の補助（__fixunsdfdi など。コンパイラが勝手に呼ぶ）と atomic（newlib の stdatomic）
+        syms.update(defined(a.nm, lib))
     font_mangled = ['_ZN4lgfx2v15fonts%d%sE' % (len(f), f) for f in KEEP_FONTS]
     syms.update(font_mangled)
     with open(a.out, 'w') as f:

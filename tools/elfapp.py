@@ -8,6 +8,7 @@
 """
 import argparse
 import glob
+import re
 import json
 import os
 import shlex
@@ -18,13 +19,19 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PIO = os.path.expanduser('~/.platformio/penv/bin/pio')
 
 APP_FLAGS = ['-fPIC', '-fvisibility=hidden', '-fno-exceptions', '-fno-rtti', '-ffunction-sections', '-fdata-sections',
-             '-fno-use-cxa-atexit', '-DM5OS_ELF_APP=1']
+             '-fno-use-cxa-atexit', '-mtext-section-literals', '-DM5OS_ELF_APP=1']
+# -mtext-section-literals: 定数（literal）を各関数の近くに置く。ELF のコードが 256KB を超えると、l32r が離れた .literal に届かず
+# 「dangerous relocation: l32r: literal target out of range」でリンクが落ちた（2026-12-12 ChaosDiving 0.8.5）
 LINK_FLAGS = ['-nostartfiles', '-nostdlib', '-fPIC', '-shared', '-e', 'app_main', '-Wl,--gc-sections',
               '-Wl,--strip-discarded', '-Wl,--no-undefined-version']
 STRIP_FLAGS = ['--strip-unneeded', '--remove-section=.comment', '--remove-section=.xt.lit', '--remove-section=.xt.prop',
                '--remove-section=.xtensa.info']
 # OS に無いとき、アプリが自分の ELF に切り出して持ってよい部品（データだけで、状態を持たないもの）
-FALLBACK = ['lib*/M5GFX/lgfx/Fonts/**/*.o', 'lib*/M5GFX/lgfx/v1/lgfx_fonts.cpp.o']
+FALLBACK = ['lib*/M5GFX/lgfx/Fonts/**/*.o']
+# OS に無いフォントの「物」（lgfx::fonts::lgfxJapanGothic_28 など）は、lgfx_fonts.cpp の定義の行を読んで、アプリの中に作る（gen_fonts）。
+# lgfx_fonts.cpp.o を丸ごと取ると、U8g2font の vtable が OS を指していて ld が内部エラーで落ちた（2026-12-12 SplashBox・Companion）。
+# データ（lgfx_font_japan_gothic_28 など）は FALLBACK の Fonts/ の部品から切り出す
+FONT_RE = re.compile(r'^\s*const\s+(\w+)\s+(\w+)\s*=\s*\{\s*(\w+)\s*\}\s*;')
 # Arduino の旗のうち、共有の ELF に合わないもの
 DROP = {'-fno-pic', '-mfix-esp32-psram-cache-issue', '-fexceptions', '-frtti', '-Werror=all'}
 
@@ -33,6 +40,38 @@ def metadata(env):
     out = subprocess.run([PIO, 'project', 'metadata', '-e', env, '--json-output'], cwd=ROOT, check=True,
                          capture_output=True, text=True).stdout
     return json.loads(out[out.index('{'):])[env]
+
+
+def font_defs(env):
+    """lgfx_fonts.cpp の「const U8g2font 名前 = { データ };」の行から、名前 → (型, データ) を作る（データが 1 つの物だけ）"""
+    src = glob.glob(os.path.join(ROOT, '.pio', 'libdeps', env, 'M5GFX', 'src', 'lgfx', 'v1', 'lgfx_fonts.cpp'))
+    out = {}
+    for line in open(src[0], errors='replace') if src else []:
+        m = FONT_RE.match(line)
+        if m and m.group(1) in ('U8g2font',):
+            out[m.group(2)] = (m.group(1), m.group(3))
+    return out
+
+
+def gen_fonts(work, missing, defs):
+    """足りないフォントの物を作る .cpp。作ったら、その名前の一覧も返す"""
+    want = []
+    for u in missing:
+        m = re.match(r'^_ZN4lgfx2v15fonts(\d+)(\w+)E$', u)
+        if m and m.group(2)[:int(m.group(1))] in defs:
+            want.append(m.group(2)[:int(m.group(1))])
+    if not want:
+        return None, []
+    path = os.path.join(work, 'fonts_gen.cpp')
+    with open(path, 'w') as f:
+        f.write('// tools/elfapp.py が作る（OS に無いフォントの物）\n#include <lgfx/v1/lgfx_fonts.hpp>\n')
+        for n in want:
+            f.write('extern "C" const uint8_t %s[];\n' % defs[n][1])
+        f.write('namespace lgfx { inline namespace v1 { namespace fonts {\n')
+        for n in want:
+            f.write('__attribute__((visibility("hidden"))) extern const %s %s;\nconst %s %s = { %s };\n' % (defs[n][0], n, defs[n][0], n, defs[n][1]))
+        f.write('}}}\n')
+    return path, want
 
 
 def run(cmd):
@@ -84,6 +123,16 @@ def main():
         run([cxx] + LINK_FLAGS + objs + ['-o', raw])
         und = set(run([nm, '-D', '--undefined-only', raw]).split()) - {'U'}
         missing = sorted(u for u in und if u not in exported)
+        fsrc, fnames = gen_fonts(work, missing, font_defs(a.env))
+        if fsrc:
+            o = os.path.join(work, 'fonts_gen.cpp.o')
+            raw_flags = m['cxx_flags'] if not isinstance(m['cxx_flags'], str) else shlex.split(m['cxx_flags'])
+            run([cxx] + [f for f in raw_flags if f not in DROP] + a.flags + APP_FLAGS + defs + incs + ['-c', fsrc, '-o', o])
+            objs.append(o)
+            print('アプリが自分で持つフォント（OS に無い）: %s' % ', '.join(fnames))
+            run([cxx] + LINK_FLAGS + objs + ['-o', raw])
+            und = set(run([nm, '-D', '--undefined-only', raw]).split()) - {'U'}
+            missing = sorted(u for u in und if u not in exported)
         fb_objs = []
         for pat in FALLBACK:
             fb_objs += glob.glob(os.path.join(ROOT, '.pio', 'build', a.env, pat), recursive=True)

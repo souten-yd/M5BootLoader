@@ -48,15 +48,32 @@ uintptr_t findExport(const char *name) {
 #include <esp_ota_ops.h>
 #include <esp_partition.h>
 namespace {
+// アプリは OS の面（app の区画）と otadata を書けない。自分の OTA（Arduino の Update など）を持つアプリの書き込みも、ここで止まる
+bool guarded(const esp_partition_t *p) {
+  return p && (p->type == ESP_PARTITION_TYPE_APP || (p->type == ESP_PARTITION_TYPE_DATA && p->subtype == ESP_PARTITION_SUBTYPE_DATA_OTA));
+}
 esp_err_t guardEraseRange(const esp_partition_t *p, size_t off, size_t size) {
-  if (p && p->type == ESP_PARTITION_TYPE_DATA && p->subtype == ESP_PARTITION_SUBTYPE_DATA_OTA) return ESP_OK;
+  if (p && p->type == ESP_PARTITION_TYPE_DATA && p->subtype == ESP_PARTITION_SUBTYPE_DATA_OTA) return ESP_OK;   // 古い shim の「ランチャーへ戻る」: 何もしない
+  if (guarded(p)) return ESP_ERR_NOT_SUPPORTED;
   return esp_partition_erase_range(p, off, size);
 }
+esp_err_t guardWrite(const esp_partition_t *p, size_t off, const void *src, size_t size) {
+  if (guarded(p)) return ESP_ERR_NOT_SUPPORTED;
+  return esp_partition_write(p, off, src, size);
+}
+esp_err_t guardWriteRaw(const esp_partition_t *p, size_t off, const void *src, size_t size) {
+  if (guarded(p)) return ESP_ERR_NOT_SUPPORTED;
+  return esp_partition_write_raw(p, off, src, size);
+}
 esp_err_t guardSetBoot(const esp_partition_t *) { return ESP_OK; }
+esp_err_t guardOtaBegin(const esp_partition_t *, size_t, esp_ota_handle_t *) { return ESP_ERR_NOT_SUPPORTED; }
 struct Override { const char *name; uintptr_t addr; };
 const Override kOverrides[] = {
     {"esp_partition_erase_range", (uintptr_t)&guardEraseRange},
+    {"esp_partition_write", (uintptr_t)&guardWrite},
+    {"esp_partition_write_raw", (uintptr_t)&guardWriteRaw},
     {"esp_ota_set_boot_partition", (uintptr_t)&guardSetBoot},
+    {"esp_ota_begin", (uintptr_t)&guardOtaBegin},
 };
 }  // namespace
 
