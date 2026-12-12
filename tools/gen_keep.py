@@ -17,6 +17,10 @@ import subprocess
 
 SAFE = re.compile(r'^[A-Za-z_][A-Za-z0-9_.$]*$')
 SKIP_OBJ = ('/lgfx/Fonts/', 'Panel_M5HDMI')
+# Arduino の core のうち公開しない部品: TinyUSB（31KB の内蔵 RAM。Serial は HWCDC で要らない）と Bluetooth（20KB の IRAM）。
+# アプリの内蔵 RAM を空けるため（docs/os.md 3 章）。使うアプリが出たら、その時に考える
+SKIP_MEMBER = ('USB.cpp.o', 'USBCDC.cpp.o', 'USBHost.cpp.o', 'USBMSC.cpp.o', 'FirmwareMSC.cpp.o', 'firmware_msc_fat.c.o',
+               'esp32-hal-tinyusb.c.o', 'esp32-hal-bt.c.o')
 # OS に入れるフォント（よく使う大きさ）。ほかの大きさ・明朝・efont はアプリが自分の ELF に持つ（tools/elfapp.py）
 KEEP_FONTS = ['lgfxJapanGothic_%d' % n for n in (12, 16, 20, 24)]
 LIBC_EXTRA = ['atof', 'atoi', 'atol', 'strtod', 'strtof', 'strtol', 'strtoul', 'strtoll', 'strtoull', 'atexit', 'qsort', 'bsearch',
@@ -30,9 +34,14 @@ LIBC_EXTRA = ['atof', 'atoi', 'atol', 'strtod', 'strtof', 'strtol', 'strtoul', '
 
 
 def defined(nm, path):
-    out = subprocess.run([nm, '--defined-only', '-g', path], capture_output=True, text=True).stdout
+    out = subprocess.run([nm, '-A', '--defined-only', '-g', path], capture_output=True, text=True).stdout
     for line in out.splitlines():
-        p = line.split()
+        parts = line.split(':')   # 書庫: "<書庫>:<部品>:<値> <型> <記号>"・部品: "<部品>:<値> <型> <記号>"
+        rest = parts[-1]
+        member = parts[-2] if len(parts) >= 3 else ''
+        if member in SKIP_MEMBER:
+            continue
+        p = rest.split()
         if len(p) == 3 and p[1] in 'TDBRWVG' and SAFE.match(p[2]) and not p[2].startswith(('__wrap_', '__real_')):
             yield p[2]
 

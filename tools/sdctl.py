@@ -383,6 +383,27 @@ def push_app(a, t):
         print(t.install(id_))
 
 
+def push_elf(a, t):
+    """M5OS: ELF アプリを置く（/apps/<id>/app.elf と app.json）。--flash は CoreS3 の本体の FAT（/ffat/apps）。StopWatch は常に本体"""
+    id_, elfp = a.args[0], a.args[1]
+    with open(elfp, "rb") as f:
+        head = f.read(4)
+    if head != b"\x7fELF": raise SystemExit("ELF ではありません")
+    size = os.path.getsize(elfp)
+    meta = {"name": a.name or id_, "version": a.version or "1", "sha256": sha256_file(elfp)}
+    if a.description: meta["description"] = a.description
+    if a.icon: meta["icon"] = icon_b64(a.icon)
+    if a.color: meta["color"] = a.color if a.color.startswith("#") else "#" + a.color
+    base = ("/ffat" if a.flash else "") + "/apps/%s/" % id_
+    t.put_file(base + "app.elf", elfp)
+    t.put_bytes(base + "app.json", json.dumps(meta, ensure_ascii=False).encode())
+    print("置きました %s（%d バイト sha256 %s…）" % (base, size, meta["sha256"][:12]))
+    if a.launch:
+        with t.lock:
+            t.command(("launch %s %s" % (id_, "flash" if a.flash else "")).strip(), timeout=10)
+        print("起動を頼みました")
+
+
 def bench(a, t):
     size = a.size
     rows = [("put", put_speed(t, size, "b1"))]
@@ -402,6 +423,8 @@ def main():
     ap.add_argument("--port")
     ap.add_argument("--name"); ap.add_argument("--version"); ap.add_argument("--description"); ap.add_argument("--icon"); ap.add_argument("--color", help="アイコンの色 #RRGGBB（絵が無いとき）")
     ap.add_argument("--install", action="store_true")
+    ap.add_argument("--flash", action="store_true", help="push-elf: CoreS3 の本体の FAT へ置く（既定は SD。StopWatch は常に本体）")
+    ap.add_argument("--launch", action="store_true", help="push-elf: 置いたら起動する")
     ap.add_argument("--delete-extra", action="store_true"); ap.add_argument("--verify", action="store_true"); ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--last", nargs="*", help="sync で最後に送るファイル（SD のフォルダからの相対）")
     ap.add_argument("--size", type=int, default=1 << 20)
@@ -420,6 +443,7 @@ def main():
     elif c == "rm": first.rm(a.args[0]); print("OK")
     elif c == "mkdir": first.mkdir(a.args[0]); print("OK")
     elif c == "push-app": push_app(a, usb)
+    elif c == "push-elf": push_elf(a, usb)
     elif c == "install": print(usb.install(a.args[0]))
     elif c == "boot": usb.boot(a.args[0]); print("OK")
     elif c == "apps":

@@ -17,6 +17,9 @@ struct App {
   size_t size = 0;
   std::vector<uint16_t> icon;   // 目録の "icon"（任意）。32×32 の RGB565（リトルエンディアン）を base64 にしたもの。SD の app.json と同じ形
   std::string color;            // 目録の "color"（任意）。"#RRGGBB"
+  // M5OS の ELF（任意。docs/os.md）: "elf":{"url","sha256","size"}。url は絶対（GitHub の Release など）か /api/v1 からの相対
+  String elfUrl, elfSha256;
+  size_t elfSize = 0;
 };
 
 bool wifiConnect(const Cfg &c, uint32_t timeoutMs);   // つないで待つ（STA）
@@ -35,6 +38,8 @@ bool fetchTime(const Cfg &c, uint32_t &now, int &tzMin, String &error);
 bool postDiag(const Cfg &c, const String &json);
 // アプリの bin の住所（目録の url は /api/v1 からの相対・絶対のどちらも受ける）。?board=<機種> を付ける
 String binUrl(const Cfg &c, const App &a);
+// M5OS の ELF の住所（絶対ならそのまま。相対は /api/v1 から）
+String elfUrl(const Cfg &c, const App &a);
 // ランチャー自身の配信（自己更新・design.md 19 章）。GET /companion/device/launcher?board=<機種>
 //   → {"version","size","sha256","url","board"?}。無ければ 404（返り値 0）。ある 1・失敗 -1
 struct LauncherOffer {
@@ -55,6 +60,8 @@ struct GetResult {
   String err;
 };
 GetResult dataGet(const Cfg &c, const String &apiPath, const String &ifNoneMatch, Sink sink, void *user, uint32_t timeoutMs = 15000);
+// 絶対の住所から取る（転送に従う）。鍵は住所が ControlDeck のときだけ付ける（GitHub などへは送らない）
+GetResult urlGet(const Cfg &c, const String &url, Sink sink, void *user, uint32_t timeoutMs = 15000);
 // "0.4.5" 同士の比較（a が新しければ正）
 int cmpVer(const String &a, const String &b);
 }  // namespace ctl

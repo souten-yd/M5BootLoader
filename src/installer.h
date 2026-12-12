@@ -2,6 +2,7 @@
 // 手順: 大きさ・Content-Length の確認 → 消す → 先頭の 4KB を残して書きながら sha256 を数える → 最後に先頭の 4KB を書く → 読み戻して sha256 を照合
 // → 画像の見出し（image.h）の検査。一致したときだけ成功。失敗・電源断で壊れた途中の画像を起動しないよう、先頭の 4KB は最後に書き、失敗したら消す。
 #pragma once
+#include "psbuf.h"
 #include <Arduino.h>
 #include <HTTPClient.h>
 #include <WiFiClient.h>
@@ -68,7 +69,7 @@ struct Writer {
   String finish(const String &wantSha, const String &preErr = "") {
     if (!opened) return preErr.isEmpty() ? String("開始していません") : preErr;
     opened = false;
-    static uint8_t buf[4096];
+    PSBUF(buf, 4096);
     uint8_t digest[32];
     mbedtls_sha256_finish(&sha, digest);
     mbedtls_sha256_free(&sha);
@@ -108,12 +109,12 @@ struct Writer {
 
 // 区画の先頭 len バイトの sha256（SD の像と本体の像が同じか照合する）。読めなければ空
 inline String flashSha(uint32_t off, size_t len) {
-  static uint8_t b[4096];
+  PSBUF(b, 4096);
   mbedtls_sha256_context c;
   mbedtls_sha256_init(&c);
   mbedtls_sha256_starts(&c, 0);
-  for (size_t p = 0; p < len; p += sizeof(b)) {
-    size_t n = min(sizeof(b), len - p);
+  for (size_t p = 0; p < len; p += b_n) {
+    size_t n = min(b_n, len - p);
     if (!ptflash::rawRead(off + p, b, n)) { mbedtls_sha256_free(&c); return ""; }
     mbedtls_sha256_update(&c, b, n);
   }
@@ -161,13 +162,13 @@ inline String install(const String &url, const String &bearer, uint32_t off, uin
     http.end();
     return berr;
   }
-  static uint8_t buf[4096];
+  PSBUF(buf2, 4096);
   WiFiClient *s = http.getStreamPtr();
   uint32_t last = millis();
   String err;
   while (w.done < size && err.isEmpty() && w.ok()) {
-    size_t want = min(sizeof(buf), size - w.done);
-    int n = s->available() > 0 ? s->readBytes(buf, min((size_t)s->available(), want)) : 0;
+    size_t want = min(buf2_n, size - w.done);
+    int n = s->available() > 0 ? s->readBytes(buf2, min((size_t)s->available(), want)) : 0;
     if (n <= 0) {
       if (!s->connected() && s->available() <= 0) err = "受信が途中で切れました";
       else if (millis() - last > 15000) err = "受信が止まりました";
@@ -175,7 +176,7 @@ inline String install(const String &url, const String &bearer, uint32_t off, uin
       continue;
     }
     last = millis();
-    w.feed(buf, n);
+    w.feed(buf2, n);
     if (progress) progress(w.frac());
   }
   http.end();

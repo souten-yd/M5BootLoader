@@ -4,6 +4,7 @@
 //   esp_flash_erase/write が abort する。esp_flash_set_dangerous_write_protection(chip, false) で書く間だけ解く
 //   （spi_flash/include/esp_flash_internal.h:126 で宣言・qio_opi/libspi_flash.a に実体がある）。書いたら必ず戻す。
 #pragma once
+#include "psbuf.h"
 #include <Arduino.h>
 #include <esp_flash.h>
 #include <esp_flash_internal.h>
@@ -22,7 +23,7 @@ inline bool writeTable(const std::vector<uint8_t> &tbl) {
   if (tbl.size() != ptable::kTableSize) return false;
   esp_flash_set_dangerous_write_protection(esp_flash_default_chip, false);
   bool ok = false;
-  static uint8_t back[ptable::kTableSize];
+  PSBUF(back, ptable::kTableSize);
   for (int attempt = 0; attempt < 3 && !ok; attempt++) {
     if (esp_flash_erase_region(esp_flash_default_chip, ptable::kTableOffset, ptable::kTableSize) != ESP_OK) continue;
     if (esp_flash_write(esp_flash_default_chip, tbl.data(), ptable::kTableOffset, ptable::kTableSize) != ESP_OK) continue;

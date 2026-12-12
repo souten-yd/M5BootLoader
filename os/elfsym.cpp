@@ -42,8 +42,29 @@ uintptr_t findExport(const char *name) {
 
 }  // namespace m5os
 
+// ---- アプリに見せる関数の差し替え（OS を守る）
+// 古い shim（launcher_shim.h）の begin()/back() は otadata を消して「次はランチャー（factory）」にする。M5OS は A/B の 2 面で、
+// otadata を消すと古い面（ota_0）の OS が起動しうるので、アプリからの otadata の消去と起動先の変更は何もしない（成功を返す）。
+#include <esp_ota_ops.h>
+#include <esp_partition.h>
+namespace {
+esp_err_t guardEraseRange(const esp_partition_t *p, size_t off, size_t size) {
+  if (p && p->type == ESP_PARTITION_TYPE_DATA && p->subtype == ESP_PARTITION_SUBTYPE_DATA_OTA) return ESP_OK;
+  return esp_partition_erase_range(p, off, size);
+}
+esp_err_t guardSetBoot(const esp_partition_t *) { return ESP_OK; }
+struct Override { const char *name; uintptr_t addr; };
+const Override kOverrides[] = {
+    {"esp_partition_erase_range", (uintptr_t)&guardEraseRange},
+    {"esp_ota_set_boot_partition", (uintptr_t)&guardSetBoot},
+};
+}  // namespace
+
 // elf_loader の既定の解決（写さなかった esp_elf_symbol_registry.c の代わり）。実行時に登録した表（esp_elf_register_symbol）も見る
 extern "C" uintptr_t elf_find_sym_default(const char *sym_name) {
+  if (sym_name)
+    for (auto &o : kOverrides)
+      if (!strcmp(o.name, sym_name)) return o.addr;
   uintptr_t a = m5os::findExport(sym_name);
   if (a) return a;
   return esp_elf_find_symbol(sym_name);

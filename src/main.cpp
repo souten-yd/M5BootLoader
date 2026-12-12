@@ -46,14 +46,29 @@
 #include "strings.h"
 #include "ui.h"
 #include "touchstore.h"
+#include "psbuf.h"
+#if defined(M5OS)
+#include <FFat.h>
+#include "../os/appstore.h"
+#include "../os/elfrun.h"
+#include "sdremote.h"
+#endif
 
 #if defined(BOARD_CORES3)
 #define LAUNCHER_BOARD "cores3"
 #else
 #define LAUNCHER_BOARD "stopwatch"
 #endif
+#if defined(M5OS)
+// M5OS の印（自己更新で届いた像がこの機種の M5OS かを確かめる。docs/os.md）。ランチャーの印とは別（ランチャーの像を OS の面へ入れない）
+#define OS_MARK_PREFIX "M5OS-SELF:1|" LAUNCHER_BOARD "|"
+const char kSelfMark[] = OS_MARK_PREFIX LAUNCHER_VERSION "|";
+// アプリは loop のタスクで動かす（elfrun::run の stackBytes = 0）。別のタスクのスタックを内蔵 RAM に取らないため
+SET_LOOP_TASK_STACK_SIZE(16 * 1024);
+#else
 // ランチャーの印（自己更新の照合に使う。selfupd::kMarkPrefix と同じ形。design.md 19 章）。起動のたびにシリアルへ出す（リンクで消えないように）
 const char kSelfMark[] = "CDLAUNCHER-SELF:1|" LAUNCHER_BOARD "|" LAUNCHER_VERSION "|";
+#endif
 
 // bootloader のロールバック（pioarduino の既定で有効）: Arduino は起動の最初に「この像は正常」と自動で知らせるが、ランチャーは
 // 自己更新の写しで動くときだけ、自分で確かめてから知らせる（selfUpdateOnBoot）。factory で動くときは関係しない。
@@ -84,6 +99,7 @@ struct Slot {
   String id, ver;       // 台帳（cdlaunch の p<開始位置>）の名乗り。無ければ id は "slotN"・名前は「不明のアプリ」
   bool known = false;
   int8_t shim = -1;     // 像に launcher_shim.h の目印があるか（-1 = 未確認・0 = 無い・1 = ある）。CoreS3 だけ見る
+  String sha;           // M5OS: app.json の sha256（台帳の代わり）
 };
 std::vector<Slot> slots;
 std::vector<sdcat::App> sdApps;   // マイクロ SD の /apps にあるアプリ（SD が無ければ空）。CoreS3 だけ
@@ -128,7 +144,7 @@ struct SyncCtx {
   uint64_t dataBytes = 0;    // Install・Launch: 目録の合計の大きさ（計画の前の見込み）
   uint32_t files = 0;
   uint32_t appSize = 0;      // Install: アプリの bin の大きさ
-  int slot = -1;             // Launch: 起動する区画
+  int slot = -1;             // Launch: 起動する区画（-1 = M5OS の SD のアプリ。id で起動する）
 } sy;
 int bootTarget = -1;    // 「戻れないアプリです」の確認の対象（slots の番号）
 int pendingBoot = -1;   // 入れた直後に「この版で起動」できる区画の開始位置（-1 = なし）
@@ -141,6 +157,8 @@ uint32_t lastAct = 0;
 bool awake = true, dimmed = false;
 int lastMinute = -1;
 bool tapTouchStay = false;
+String osRunErr;   // 要求のアプリを起動できなかった理由（一覧で結果の画面に出す）
+bool osReqSeen = false;
 
 const char *resetName(esp_reset_reason_t r) {
   switch (r) {
@@ -178,9 +196,9 @@ String batteryRefusal() {
 
 // ------------------------------------------------------------ 区画表（flash の今の表）
 bool readLayout(ptable::Layout &l, bool dropStorage = true) {
-  static uint8_t raw[ptable::kTableSize];
+  PSBUF(raw, ptable::kTableSize);
   std::string err;
-  if (!ptflash::readTable(raw) || !ptable::parse(raw, sizeof(raw), board::kArea, dropStorage, l, err)) {
+  if (!ptflash::readTable(raw) || !ptable::parse(raw, raw_n, board::kArea, dropStorage, l, err)) {
     logErr(String("区画表を読めません: ") + err.c_str());
     return false;
   }
@@ -204,8 +222,8 @@ bool commitTable(const ptable::Layout &cur, const ptable::Layout &next, bool che
   Serial.print(ptable::dump(next, "partition table AFTER (planned)").c_str());
   if (!ptflash::writeTable(tbl)) { logErr("区画表の書き込みに失敗"); return false; }
   ptable::Layout back;
-  static uint8_t raw[ptable::kTableSize];
-  if (ptflash::readTable(raw) && ptable::parse(raw, sizeof(raw), board::kArea, false, back, err)) Serial.print(ptable::dump(back, "partition table AFTER (read back)").c_str());
+  PSBUF(raw, ptable::kTableSize);
+  if (ptflash::readTable(raw) && ptable::parse(raw, raw_n, board::kArea, false, back, err)) Serial.print(ptable::dump(back, "partition table AFTER (read back)").c_str());
   return true;
 }
 
@@ -256,6 +274,32 @@ String readSeed(const esp_partition_t *p) {
 }
 
 bool selfRecLoad(selfupd::Rec &r);
+#if defined(M5OS)
+// M5OS: 「区画」は本体の FAT（ffat）の /apps/<id>/app.elf。off は id から決まる番号（台帳の lastoff・u<off> の鍵に使う）
+uint32_t osKey(const String &id) {
+  uint32_t h = 2166136261u;
+  for (size_t i = 0; i < id.length(); i++) { h ^= (uint8_t)id[i]; h *= 16777619u; }
+  h &= 0x7FFFFFFFu;
+  return h ? h : 1;
+}
+void scanSlots() {
+  slots.clear();
+  std::vector<appstore::App> v;
+  appstore::scanOne(appstore::Where::Flash, v);
+  for (auto &a : v) {
+    Slot s;
+    s.id = a.id.c_str();
+    s.ver = a.version.c_str();
+    s.sha = a.sha256.c_str();
+    s.off = osKey(s.id);
+    s.size = s.imgLen = a.size;
+    s.valid = true;
+    s.known = true;
+    s.shim = 1;
+    slots.push_back(s);
+  }
+}
+#else
 void scanSlots() {
   slots.clear();
   std::vector<const esp_partition_t *> parts;
@@ -347,6 +391,7 @@ void scanSlots() {
     slots.push_back(s);
   }
 }
+#endif
 
 int slotByOff(uint32_t off) {
   for (size_t i = 0; i < slots.size(); i++)
@@ -364,6 +409,14 @@ int actSlot(const String &id) {   // そのアプリが選んだとき起動す�
   return best;
 }
 void setAct(const String &id, uint32_t off) { ledger::putU(ledger::offKey(id).c_str(), off); }
+
+String slotSha(int i) {
+#if defined(M5OS)
+  return slots[i].sha;
+#else
+  return ledger::get(ledger::shaKey(slots[i].off).c_str());
+#endif
+}
 
 struct Row {
   String id, name;
@@ -423,7 +476,7 @@ void buildRows() {
         r.sd = &a;
         if (!r.cat) r.name = a.name.c_str();
         if (r.act >= 0)
-          r.sdUpd = sdcat::needsUpdate(true, ledger::get(ledger::shaKey(slots[r.act].off).c_str()).c_str(), r.ver.c_str(), a.sha256, a.version);
+          r.sdUpd = sdcat::needsUpdate(true, slotSha(r.act).c_str(), r.ver.c_str(), a.sha256, a.version);
       }
   // 起動の道とアップデートの中身（最新だけを使う。updplan.h）
   for (auto &r : rows) {
@@ -431,7 +484,7 @@ void buildRows() {
     in.hasPart = r.act >= 0;
     if (in.hasPart) {
       in.partVer = r.ver.c_str();
-      in.partSha = ledger::get(ledger::shaKey(slots[r.act].off).c_str()).c_str();
+      in.partSha = slotSha(r.act).c_str();
     }
     if (r.sd) { in.hasSd = true; in.sdVer = r.sd->version; in.sdSha = r.sd->sha256; }
     in.cardPresent = board::kHasSd && sdPresent;
@@ -443,6 +496,16 @@ void buildRows() {
     bool catNew = r.cat && (r.act < 0 || ctl::cmpVer(r.cat->version, r.ver) > 0);
     if (sdNew && (!catNew || ctl::cmpVer(String(r.sd->version.c_str()), r.cat->version) >= 0)) { r.newVer = r.sd->version.c_str(); r.newSd = true; }
     else if (catNew) { r.newVer = r.cat->version; r.newSd = false; }
+#if defined(M5OS)
+    // M5OS: SD の ELF はそのまま起動する（本体へ写さない）。同じ版なら SD（CoreS3 は SD が主）。アップデートは目録の ELF だけ
+    if (r.sd && (r.act < 0 || ctl::cmpVer(String(r.sd->version.c_str()), r.ver) >= 0)) r.boot = updplan::Boot::FromSd;
+    else r.boot = r.act >= 0 ? updplan::Boot::Partition : updplan::Boot::None;
+    r.upd = updplan::Plan();
+    String have = r.ver;
+    if (r.sd && ctl::cmpVer(String(r.sd->version.c_str()), have) > 0) have = r.sd->version.c_str();
+    if (r.cat && !r.blocked && cfg.ready() && r.cat->elfUrl.length() && (have.isEmpty() || ctl::cmpVer(r.cat->version, have) > 0)) r.upd.part = updplan::PartSrc::Catalog;
+    r.update = r.upd.part == updplan::PartSrc::Catalog && (r.act >= 0 || r.sd);
+#endif
   }
 }
 Row *findRow(const String &id) {
@@ -455,6 +518,22 @@ String nameOfId(const String &id) {
   return id;
 }
 
+#if defined(M5OS)
+// M5OS: 起動は「要求を残して再起動」。次の起動の最初に OS がアプリを読み込んで実行する（elfrun.h）
+[[noreturn]] void osLaunch(const String &id, appstore::Where w) {
+  uint32_t key = osKey(id);
+  setAct(id, key);
+  ledger::noteBoot(key);
+  ledger::touch(key);
+  ledger::put("lastid", id);
+  ledger::putU("lastwh", (uint32_t)w);
+  envstore::publish(board::kHasSd ? "cores3" : "stopwatch", LAUNCHER_VERSION, board::kHasSd && sdPresent, cfg.ready(), id, cfg.url);
+  Serial.printf("[os] launch %s from %s\n", id.c_str(), w == appstore::Where::Sd ? "sd" : "flash");
+  Serial.flush();
+  elfrun::request(id.c_str(), (uint8_t)w);
+}
+[[noreturn]] void bootSlot(int i) { osLaunch(slots[i].id, appstore::Where::Flash); }
+#else
 [[noreturn]] void bootSlot(int i) {
   if (slots[i].valid) setAct(slots[i].id, slots[i].off);
   ledger::noteBoot(slots[i].off);
@@ -466,15 +545,21 @@ String nameOfId(const String &id) {
   esp_restart();
   for (;;) {}
 }
+#endif
 
+#if defined(M5OS)
+bool hasShim(int) { return true; }   // M5OS: 戻るのは OS の再起動（どのアプリも戻れる）
+#else
 bool hasShim(int i) {
   if (slots[i].shim < 0) slots[i].shim = scanShim(slots[i].part, slots[i].imgLen ? slots[i].imgLen : slots[i].size);
   return slots[i].shim == 1;
 }
+#endif
 String confirmKey(uint32_t off) { char b[12]; snprintf(b, sizeof(b), "w%x", (unsigned)off); return b; }
 
 // 起動操作の入口。CoreS3 で shim を持たないアプリは、戻れないことを確認してから起動する（1 回確認したら、その区画では聞かない）
 void go(Screen s);
+void sdBoot(const String &id, bool bootAfter = true);
 bool syncLaunchPrompt(int slot);
 void syncCheckIds(const std::vector<String> &ids);
 void launchSlot(int i, bool prompt = true) {
@@ -879,6 +964,13 @@ std::vector<instplan::Slot> planSlotsBare() {
   return v;
 }
 uint32_t freeTotal = 0, freeLargest = 0;
+#if defined(M5OS)
+void refreshFree() {
+  appstore::Where w = board::kHasSd && sdPresent ? appstore::Where::Sd : appstore::Where::Flash;
+  uint64_t f = appstore::freeBytes(w);
+  freeTotal = freeLargest = (uint32_t)min<uint64_t>(f, 0xFFFFFFFFu);
+}
+#else
 void refreshFree() {
   ptable::Layout l;
   freeTotal = freeLargest = 0;
@@ -888,6 +980,7 @@ void refreshFree() {
     freeLargest = ptable::largestFree(e);
   }
 }
+#endif
 
 View buildView() {
   View v;
@@ -1528,6 +1621,9 @@ bool runCompaction(const ptable::Layout &cur, const std::vector<uint32_t> &recla
 }
 
 // 起動の最初（自己更新の続きの前）: 電源が切れた詰め直しの続き。多くは再起動して戻らない
+#if defined(M5OS)
+void compactResumeOnBoot() {}
+#else
 void compactResumeOnBoot() {
   CompactEnv env;
   compact::Resume r = compact::resume(env);
@@ -1544,10 +1640,74 @@ void compactResumeOnBoot() {
   esp_restart();
   for (;;) {}
 }
+#endif
 
 String wsdId;   // 目録から入れた後、続けて SD の写しも書くアプリ（RAM。区画表を書き直して再起動するときは台帳 "wsd" へ移す）
 String writeSdCopy(const String &id);
 void rescanSd();
+#if defined(M5OS)
+struct OsDl {
+  appstore::Writer *w;
+  size_t got, total;
+  int lastPct;
+  bool fail;
+};
+bool osDlSink(const uint8_t *b, size_t n, void *u) {
+  OsDl *d = (OsDl *)u;
+  if (!d->w->write(b, n)) { d->fail = true; return false; }
+  d->got += n;
+  if (d->total) {
+    int pct = (int)(d->got * 100 / d->total);
+    if (pct != d->lastPct && pct % 4 == 0) { d->lastPct = pct; progressCb((float)d->got / d->total); }
+  }
+  return true;
+}
+void runInstall(const InstallReq &q) {
+  const String &id = q.id;
+  if (q.app.elfUrl.isEmpty()) { setResult(false, tx::kResInstallFailed, "M5OS 用（ELF）の配信がありません"); pendingBoot = -1; go(Screen::Result); return; }
+  appstore::Where w = board::kHasSd && sdPresent ? appstore::Where::Sd : appstore::Where::Flash;   // CoreS3 は SD が主
+  if (q.app.elfSize && appstore::freeBytes(w) < q.app.elfSize + 65536) { setResult(false, tx::kResNoSpace, "置き場の空きが足りません"); pendingBoot = -1; go(Screen::Result); return; }
+  if (!connectWifi()) return;
+  showProgress(tx::kPgInstall, tx::kPgKeepPower, 0);
+  appstore::Writer wr;
+  String err = wr.begin(w, id.c_str(), q.app.elfSize);
+  if (err.isEmpty()) {
+    OsDl d{&wr, 0, q.app.elfSize, -1, false};
+    ctl::GetResult g = ctl::urlGet(cfg, ctl::elfUrl(cfg, q.app), osDlSink, &d, 20000);
+    if (!g.complete) err = d.fail ? String("書き込みに失敗しました") : (g.err.length() ? g.err : String("受信に失敗しました"));
+  }
+  if (err.isEmpty()) {
+    JsonDocument j;
+    j["name"] = q.name;
+    j["version"] = q.version;
+    j["sha256"] = q.app.elfSha256;
+    if (!q.app.color.empty()) j["color"] = q.app.color.c_str();
+    String jt;
+    serializeJson(j, jt);
+    err = wr.finish(q.app.elfSha256, jt);
+  } else {
+    wr.abort();
+  }
+  sendDiag();
+  ctl::wifiOff();
+  if (!err.isEmpty()) {
+    lastInstallMsg = "install failed " + id + ": " + err;
+    logErr(lastInstallMsg);
+    setResult(false, tx::kResInstallFailed, err);
+    pendingBoot = -1;
+    go(Screen::Result);
+    return;
+  }
+  lastInstallMsg = String("installed ") + id + " " + q.version + (w == appstore::Where::Sd ? " (sd)" : " (flash)");
+  rescanSd();
+  scanSlots();
+  buildRows();
+  if (q.bootAfter) osLaunch(id, w);
+  setResult(true, tx::kResInstalled, q.name + " " + q.version);
+  pendingBoot = (int)osKey(id);
+  go(Screen::Result);
+}
+#else
 void runInstall(const InstallReq &q) {
   const String &id = q.id;
   String why = batteryRefusal();
@@ -1664,6 +1824,7 @@ void runInstall(const InstallReq &q) {
     go(Screen::Result);
   }
 }
+#endif
 
 // ------------------------------------------------------------ 素材の更新（SD・CoreS3。design.md 20 章）
 // 方針（2026-12-08 利用者の決定）: StopWatch は SD が無いので、アプリが HTTP で少しずつ読む。CoreS3 は ControlDeck の素材を SD へ全部取り込む。
@@ -1816,7 +1977,8 @@ void syncGo() {
     runInstall(q);
   } else {   // Launch: 取れない・無いときも、そのまま起動する
     ctl::wifiOff();
-    launchSlot(sy.slot, false);
+    if (sy.slot < 0) sdBoot(sy.id);
+    else launchSlot(sy.slot, false);
   }
 }
 // 起動の前: 更新ありの印があるときだけ確認する（Wi-Fi は使わない）。出したら true
@@ -1834,6 +1996,22 @@ bool syncLaunchPrompt(int slot) {
   go(Screen::ConfirmSync);
   return true;
 }
+#if defined(M5OS)
+// M5OS: SD のアプリを起動する前の確認（素材の更新ありのとき）。出したら true
+bool syncLaunchPromptId(const String &id, appstore::Where) {
+  if (!cfg.ready()) return false;
+  uint64_t b = syncAvailOf(id);
+  if (b == 0) return false;
+  sy = SyncCtx();
+  sy.mode = SyncMode::Launch;
+  sy.id = id;
+  sy.name = nameOfId(id);
+  sy.dataBytes = b;
+  sy.slot = -1;
+  go(Screen::ConfirmSync);
+  return true;
+}
+#endif
 // Wi-Fi がつながっているとき: 各アプリの目録の rev を見て、更新ありの印を付け直す（目録が取れないアプリは今の印のまま）
 void syncCheckIds(const std::vector<String> &ids) {
   if (!cfg.ready() || !sdstore::begin()) return;
@@ -1866,6 +2044,9 @@ bool syncInstallPrompt(const InstallReq &q) {
 void syncManual(const String &) {}
 void syncGo() {}
 bool syncLaunchPrompt(int) { return false; }
+#if defined(M5OS)
+bool syncLaunchPromptId(const String &, appstore::Where) { return false; }
+#endif
 bool syncInstallPrompt(const InstallReq &) { return false; }
 void syncCheckIds(const std::vector<String> &) {}
 #endif
@@ -1885,11 +2066,16 @@ void installApp(const String &id) {
 }
 
 // SD から入れて起動。本体に同じ id の像が無い・中身（sha256）が違うときだけ写す。同じなら写さずに起動
-#if !defined(BOARD_CORES3)
-void sdBoot(const String &, bool = true) {}
+#if defined(M5OS)
+void sdBoot(const String &id, bool bootAfter) {
+  if (bootAfter) osLaunch(id, appstore::Where::Sd);   // SD の ELF をそのまま起動する（本体へ写さない）
+  lastInstallMsg = "installed (sd) " + id;
+}
+#elif !defined(BOARD_CORES3)
+void sdBoot(const String &, bool) {}
 #else
 // bootAfter=false: 入れるだけ（USB シリアルの install）。成功は lastInstallMsg が "installed" で始まる
-void sdBoot(const String &id, bool bootAfter = true) {
+void sdBoot(const String &id, bool bootAfter) {
   Row *r = findRow(id);
   if (!r || !r->sd) { setNotice(tx::kNtSdMissing, true); return; }
   sdcat::App a = *r->sd;
@@ -1930,8 +2116,8 @@ void sdBoot(const String &id, bool bootAfter = true) {
 
 // ------------------------------------------------------------ アップデート（1 つのボタン・古い物だけを新しくする。updplan.h）
 // 区画が古い → 目録から入れる（続けて素材の同期を尋ねる）か SD から写す。SD の写しが古い・無い → 区画の像で書き直す（CoreS3）。
-#if !defined(BOARD_CORES3)
-String writeSdCopy(const String &) { return ""; }
+#if !defined(BOARD_CORES3) || defined(M5OS)
+String writeSdCopy(const String &) { return ""; }   // M5OS: 目録からは SD へ直に置く（写しは作らない）
 #else
 // 区画の像を /apps/<id>/app.bin へ書き、app.json（name・version・sha256。description・icon・color は残す）を書き直す。
 // 一時名（.part）へ書く → 読み戻して sha256 を照合 → 改名。失敗したら元の SD の中身は変えない。成功なら空、失敗は理由
@@ -1956,7 +2142,7 @@ String writeSdCopy(const String &id) {
   String err;
   String sha;
   File f;
-  { sdlock::Guard g; sdfile::mkdirs(bin); SD.remove(binPart.c_str()); f = SD.open(binPart.c_str(), FILE_WRITE); }
+  { sdlock::Guard g; sdfile::mkdirs(SD, bin); SD.remove(binPart.c_str()); f = SD.open(binPart.c_str(), FILE_WRITE); }
   if (!f) return "SD に書けません";
   uint8_t *buf = (uint8_t *)malloc(16384);
   if (!buf) { sdlock::Guard g; f.close(); SD.remove(binPart.c_str()); return "メモリが足りません"; }
@@ -2038,6 +2224,24 @@ void updateApp(const String &id) {
   }
 }
 
+#if defined(M5OS)
+void removeApp(const String &id) {
+  std::vector<appstore::App> v;
+  bool sdOk;
+  appstore::scanAll(v, sdOk);
+  int n = 0;
+  for (auto &a : v)
+    if (a.id == id.c_str() && appstore::remove(a)) n++;   // 素材（data/）は残す
+  ledger::remove(ledger::offKey(id).c_str());
+  lastInstallMsg = "removed " + id;
+  rescanSd();
+  scanSlots();
+  if (n) setResult(true, tx::kResDeleted, tf(tx::kResDeletedFmt, nameOfId(id).c_str()));
+  else setResult(false, tx::kResDeleted, "消せませんでした");
+  pendingBoot = -1;
+  go(Screen::Result);
+}
+#else
 void removeApp(const String &id) {
   String why = batteryRefusal();
   if (why.length()) { setNotice(why, true); go(Screen::Detail); return; }
@@ -2065,15 +2269,20 @@ void removeApp(const String &id) {
     go(Screen::Home);
   }
 }
+#endif
 
 // ------------------------------------------------------------ ランチャー自身のアップデート（自己更新・design.md 19 章）
 // 純粋な判断は selfupd.h（host 試験）。ここは flash・otadata・NVS を触る側。記録は cdlaunch の "su"、試験の止める段は "sus"。
+#if defined(M5OS)
+bool selfRecLoad(selfupd::Rec &r) { r = selfupd::Rec(); return false; }
+#else
 bool selfRecLoad(selfupd::Rec &r) {
   std::string v = ledger::get("su").c_str();
   if (v.empty()) { r = selfupd::Rec(); return false; }
   if (!selfupd::decode(v, r)) { logErr("self: 読めない記録を捨てます"); ledger::remove("su"); return false; }
   return true;
 }
+#endif
 void selfRecSave(const selfupd::Rec &r) {
   if (r.ph == selfupd::Phase::Idle) ledger::remove("su");
   else ledger::put("su", String(selfupd::encode(r).c_str()));
@@ -2163,6 +2372,75 @@ void selfProgressCb(float f) {
 
 // 利用者が選んだ（factory で動く）。写しの面へ取り寄せて照合し、表に載せて（または空の面を借りて）再起動する。
 // 続き（写しへの切り替え・factory への書き込み・片づけ）は起動のたびの selfUpdateOnBoot が行う。
+#if defined(M5OS)
+struct OsSelf {
+  esp_ota_handle_t h;
+  const esp_partition_t *part;
+  mbedtls_sha256_context sha;
+  size_t got, total;
+  int lastPct;
+  bool fail;
+};
+bool osSelfSink(const uint8_t *b, size_t n, void *u) {
+  OsSelf *d = (OsSelf *)u;
+  if (d->got + n > d->part->size || esp_ota_write(d->h, b, n) != ESP_OK) { d->fail = true; return false; }
+  mbedtls_sha256_update(&d->sha, b, n);
+  d->got += n;
+  int pct = d->total ? (int)(d->got * 100 / d->total) : 0;
+  if (pct != d->lastPct && pct % 4 == 0) { d->lastPct = pct; selfProgressCb((float)d->got / max((size_t)1, d->total)); }
+  return true;
+}
+bool osFindMark(const esp_partition_t *p, uint32_t len, const char *mark) {
+  PSBUF(buf, 4096 + 64);
+  const size_t m = strlen(mark);
+  size_t carry = 0;
+  for (uint32_t o = 0; o < len; o += 4096) {
+    size_t n = min((uint32_t)4096, len - o);
+    if (esp_partition_read(p, o, buf + carry, n) != ESP_OK) return false;
+    size_t total = carry + n;
+    if (total >= m && memmem(buf, total, mark, m)) return true;
+    carry = min(m - 1, total);
+    memmove(buf, buf + total - carry, carry);
+  }
+  return false;
+}
+void selfUpdateRun(bool force, selfupd::Stop) {
+  if (selfKnown != 1) { selfFail(tx::kNtSelfNone); return; }
+  if (!force && !selfNewer()) { selfFail(tx::kNtSelfLatest); return; }
+  String why = batteryRefusal();
+  if (why.length()) { selfFail(why); return; }
+  const esp_partition_t *part = esp_ota_get_next_update_partition(nullptr);
+  if (!part || selfOffer.size == 0 || selfOffer.size > part->size) { selfFail(tx::kRjNotImage); return; }
+  if (!connectWifi()) return;
+  showProgress(tx::kPgSelfDownload, tx::kPgKeepPower, 0);
+  OsSelf d{};
+  d.part = part;
+  d.total = selfOffer.size;
+  d.lastPct = -1;
+  String err;
+  if (esp_ota_begin(part, selfOffer.size, &d.h) != ESP_OK) err = "書き込みを始められません";
+  if (err.isEmpty()) {
+    mbedtls_sha256_init(&d.sha);
+    mbedtls_sha256_starts(&d.sha, 0);
+    ctl::GetResult g = ctl::urlGet(cfg, ctl::launcherBinUrl(cfg, selfOffer), osSelfSink, &d, 20000);
+    uint8_t dg[32];
+    mbedtls_sha256_finish(&d.sha, dg);
+    mbedtls_sha256_free(&d.sha);
+    if (!g.complete) err = d.fail ? String("書き込みに失敗しました") : (g.err.length() ? g.err : String("受信に失敗しました"));
+    else if (d.got != selfOffer.size) err = "大きさが違います";
+    else if (appstore::hex(dg) != selfOffer.sha256) err = "sha256 が一致しません";
+    if (err.isEmpty() && esp_ota_end(d.h) != ESP_OK) err = "像が正しくありません";
+    else if (!err.isEmpty()) esp_ota_abort(d.h);
+  }
+  ctl::wifiOff();
+  if (err.isEmpty() && !osFindMark(part, selfOffer.size, OS_MARK_PREFIX)) err = "この機種の M5OS の像ではありません";
+  if (err.isEmpty() && esp_ota_set_boot_partition(part) != ESP_OK) err = "起動先を変えられません";
+  if (!err.isEmpty()) { lastInstallMsg = "selfupdate failed: " + err; logErr(lastInstallMsg); selfFail(err); return; }
+  Serial.printf("[os] self update %s -> 0x%06X, restarting\n", selfOffer.version.c_str(), (unsigned)part->address);
+  delay(200);
+  esp_restart();
+}
+#else
 void selfUpdateRun(bool force, selfupd::Stop stop) {
   selfupd::Rec cur;
   if (selfRecLoad(cur) || selfRunning(cur) != selfupd::Running::Factory) { selfFail(tx::kSelfNotFactory); return; }
@@ -2251,8 +2529,12 @@ void selfUpdateRun(bool force, selfupd::Stop stop) {
     selfFail(tx::kResTableFailed);
   }
 }
+#endif
 
 // setup の最初（画面・電源の部品の前）。写しで動いているときだけ、起動の回数を数えて、落ち続けるなら factory へ戻す
+#if defined(M5OS)
+void selfUpdateEarly() {}
+#else
 void selfUpdateEarly() {
   selfupd::Rec r;
   if (!selfRecLoad(r)) return;
@@ -2264,6 +2546,7 @@ void selfUpdateEarly() {
   }
   if (selfRunning(r) == selfupd::Running::Staging && r.ph == selfupd::Phase::Trial) selfMaybeStop(selfupd::Stop::Trial);
 }
+#endif
 
 // 写しで動く: factory へ写して照合する。成功なら true
 bool selfCopyToFactory(const selfupd::Rec &r) {
@@ -2289,6 +2572,9 @@ bool selfCopyToFactory(const selfupd::Rec &r) {
 }
 
 // 起動のたび（画面を用意した後・区画を読む前）。記録があれば続きを行う。多くの場合は再起動して戻らない
+#if defined(M5OS)
+void selfUpdateOnBoot() {}
+#else
 void selfUpdateOnBoot() {
   selfupd::Rec r;
   if (!selfRecLoad(r)) return;
@@ -2387,9 +2673,13 @@ void selfUpdateOnBoot() {
     return;
   }
 }
+#endif
 
 // 初回（旧版の 3 面の表）の移し替え: 入っているアプリの中身は動かさず、区画を「中身＋余裕」へ縮め、空の区画は表から外す。
 // 電池 50% 以上か充電中のときだけ。冪等（途中で電源が切れても、次の起動で同じ表になる）。
+#if defined(M5OS)
+void maybeMigrate() {}
+#else
 void maybeMigrate() {
   if (!board::kMigrateV1) return;
   if (ledger::getU("ptv") >= 2) return;
@@ -2408,16 +2698,29 @@ void maybeMigrate() {
     logErr("migrate failed");
   }
 }
+#endif
 
 void serialPoll();
 
 // マイクロ SD の /apps を読み直す（CoreS3。SD が無ければ空 = SD の行は出ない）。アプリの一覧を開くたびに呼ぶ
+#if defined(M5OS)
+void rescanSd() {
+#if defined(BOARD_CORES3)
+  std::vector<appstore::App> v;
+  sdPresent = appstore::scanOne(appstore::Where::Sd, v);
+  sdApps.clear();
+  for (auto &a : v) sdApps.push_back(a);
+  Serial.printf("[sd] card=%d apps=%u\n", sdPresent, (unsigned)sdApps.size());
+#endif
+}
+#else
 void rescanSd() {
 #if defined(BOARD_CORES3)
   sdPresent = sdstore::scan(sdApps);
   Serial.printf("[sd] card=%d apps=%u\n", sdPresent, (unsigned)sdApps.size());
 #endif
 }
+#endif
 
 // ------------------------------------------------------------ 入力の処理
 // ---- タッチの補正（design.md 22 章）。5 つの目標を 1 つずつ出し、叩いた生の座標を集める（補正はかけない）。
@@ -2499,13 +2802,18 @@ void dispatch(int id) {
     case B_BOOT:
       // 起動は 1 つ: 手元の最新で（SD の方が新しいときだけ SD から本体へ写す。それ以外は本体のまま・SD は書かない）
       if (r) {
-        if (r->boot == updplan::Boot::FromSd && board::kHasSd) sdBoot(r->id);
+        if (r->boot == updplan::Boot::FromSd && board::kHasSd) {
+#if defined(M5OS)
+          if (!syncLaunchPromptId(r->id, appstore::Where::Sd))
+#endif
+          sdBoot(r->id);
+        }
         else if (r->act >= 0) launchSlot(r->act);
       }
       break;
     case B_SYNC: syncManual(detailId); break;
     case C_SYNCGO: syncGo(); break;
-    case C_SYNCSKIP: ctl::wifiOff(); launchSlot(sy.slot, false); break;
+    case C_SYNCSKIP: ctl::wifiOff(); if (sy.slot < 0) sdBoot(sy.id); else launchSlot(sy.slot, false); break;
     case C_BOOTGO:
       if (bootTarget >= 0 && bootTarget < (int)slots.size()) {
         ledger::put(confirmKey(slots[bootTarget].off).c_str(), "1");   // この区画では、もう聞かない
@@ -2670,7 +2978,12 @@ void handleInput(const ui::Input &in) {
 
 // ------------------------------------------------------------ USB のシリアル（最小のコマンド）
 void serialHelp() {
+#if defined(M5OS)
+  Serial.println("M5OS " LAUNCHER_VERSION " (" LAUNCHER_BOARD ")");
+  Serial.println("os: apps | rescan | launch <id> [sd|flash] | files: ls/put/get/sha/rm/mkdir（/ffat/... は本体の FAT。StopWatch は全部が本体）");
+#else
   Serial.println("ControlDeck launcher " LAUNCHER_VERSION);
+#endif
   Serial.println("commands: ver | slots | pt | ledger | wifi | sd | diag | perf | erase <ota_N の N> | prov {json} | prov test | help");
   Serial.println("touchcal | touchcal clear   (タッチの補正の今の値を出す・消す)");
   Serial.println("compact plan | compact run   (アプリを先頭側へ詰め直す。plan は計画だけ・run は今の空きを全部まとめる)");
@@ -2685,6 +2998,9 @@ void serialCommand(String line) {
   if (line.isEmpty()) return;
   if (line == "ver") {
     Serial.printf("launcher %s reset=%s heap=%u psram=%u\n", LAUNCHER_VERSION, resetName(esp_reset_reason()), ESP.getFreeHeap(), ESP.getFreePsram());
+#if defined(M5OS)
+    Serial.printf("os run_err=%s req_seen=%d last=%s\n", osRunErr.c_str(), (int)osReqSeen, ledger::get("osl").c_str());
+#endif
   } else if (line == "slots") {
     for (size_t i = 0; i < slots.size(); i++)
       Serial.printf("ota_%d off=0x%06X size=0x%06X valid=%d img=%u id=%s ver=%s\n", (int)i, slots[i].off, slots[i].size, slots[i].valid, slots[i].imgLen, slots[i].id.c_str(), slots[i].ver.c_str());
@@ -2948,6 +3264,40 @@ void serialCommand(String line) {
     Serial.flush();
     selfUpdateRun(force, stop);   // 成功すると再起動して戻らない
     Serial.println("ERR " + (lastInstallMsg.startsWith("selfupdate failed") ? lastInstallMsg : (noticeErr.length() ? noticeErr : String("unknown"))));
+#if defined(M5OS)
+  } else if (line == "apps") {   // 置き場の ELF アプリ（where id version size sha256）
+    std::vector<appstore::App> v;
+    bool sdOk;
+    appstore::scanAll(v, sdOk);
+    for (auto &a : v) Serial.printf("%s %s %s %u %s\n", a.where == appstore::Where::Sd ? "sd" : "flash", a.id.c_str(), a.version.c_str(), (unsigned)a.size, a.sha256.c_str());
+    Serial.printf("END sd=%d free_flash=%llu free_sd=%llu\n", sdOk, (unsigned long long)appstore::freeBytes(appstore::Where::Flash),
+                  (unsigned long long)(sdOk ? appstore::freeBytes(appstore::Where::Sd) : 0));
+  } else if (line == "rescan") {
+    scanSlots();
+    rescanSd();
+    refreshFree();
+    if (screen == Screen::Home || screen == Screen::Detail) redraw();
+    Serial.println("OK");
+  } else if (line.startsWith("launch ")) {   // launch <id> [sd|flash]（既定は SD にあれば SD）
+    String a = line.substring(7);
+    a.trim();
+    int sp = a.indexOf(' ');
+    String id = sp > 0 ? a.substring(0, sp) : a;
+    String wh = sp > 0 ? a.substring(sp + 1) : String("");
+    std::vector<appstore::App> v;
+    bool sdOk;
+    appstore::scanAll(v, sdOk);
+    const appstore::App *hit = nullptr;
+    for (auto &x : v)
+      if (x.id == id.c_str() && (wh.isEmpty() || (wh == "sd") == (x.where == appstore::Where::Sd)) && !hit) hit = &x;
+    if (!hit) { Serial.println("ERR not found"); return; }
+    sdPresent = sdOk;
+    Serial.println("OK launching");
+    osLaunch(id, hit->where);
+#if !defined(BOARD_CORES3)
+  } else if (sdremote::handle(line)) {   // 本体の FAT のファイル（tools/sdctl.py と同じ命令。パスは /apps/... ）
+#endif
+#endif
   } else if (line.startsWith("erase ")) {
     int i = line.substring(6).toInt();
     if (i < 0 || i >= (int)slots.size()) { Serial.println("bad slot"); return; }
@@ -3052,10 +3402,10 @@ bool wantAuto(int &slot, bool stayFlag) {
 }
 
 // 1.5 秒の画面。タッチ・A・B のどれかでランチャーに留まる。true なら留まる
-bool splashStay(int slot) {
+bool splashStayTile(const String &id, bool known) {
   draw::Tile t;   // 起動するアプリのアイコン（目録・SD はまだ読んでいないので、色と頭文字）
-  t.id = S(slots[slot].id);
-  t.name = slots[slot].known ? S(nameOfId(slots[slot].id)) : std::string(tx::kSplashApp);
+  t.id = S(id);
+  t.name = known ? S(nameOfId(id)) : std::string(tx::kSplashApp);
   uint32_t t0 = millis();
   // PC が USB から再起動させたとき（ControlDeck の USB 設定・sdctl）は、命令が届くのを長めに待つ。
   // USB から 1 行でも届いたらランチャーに留まる（読むのは後の serialPoll。ここでは消さない）
@@ -3082,11 +3432,77 @@ bool splashStay(int slot) {
   }
   return false;
 }
+bool splashStay(int slot) { return splashStayTile(slots[slot].id, slots[slot].known); }
 
 void setBright(uint8_t v) { M5.Display.setBrightness(v); }
+
+#if defined(M5OS)
+// 最後に使ったアプリを自動で起動するか（wantAuto と同じ判断。SD だけにあるアプリも対象）
+bool osWantAuto(String &id, appstore::Where &w, bool stayFlag) {
+  int dummy;
+  bool ok = wantAuto(dummy, stayFlag);   // 失敗の判断（failedBoot）もここで決まる
+  if (!ok && (failedBoot || stayFlag || !cfg.autoStart)) return false;
+  id = ledger::get("lastid");
+  w = (appstore::Where)ledger::getU("lastwh", 0);
+  if (id.isEmpty()) return false;
+  if (w == appstore::Where::Flash) return slotByOff(osKey(id)) >= 0;
+  rescanSd();
+  for (auto &a : sdApps)
+    if (a.id == id.c_str()) return true;
+  return false;
+}
+void osRunEarly(const elfrun::Req &rq) {
+  Serial.begin(115200);
+  appstore::Where w = (appstore::Where)rq.where;
+  std::vector<appstore::App> v;
+  appstore::scanOne(w, v);
+  const appstore::App *a = nullptr;
+  for (auto &x : v)
+    if (x.id == rq.id) a = &x;
+  if (!a) { osRunErr = String(rq.id) + " が置き場にありません"; return; }
+  uint8_t *buf = nullptr;
+  size_t len = 0;
+  uint32_t t0 = millis();
+  String err = appstore::load(*a, buf, len);
+  if (!err.isEmpty()) { osRunErr = err; return; }
+  uint32_t loadMs = millis() - t0;
+  if (w == appstore::Where::Flash) {   // 本体の FAT を閉じる（その作業領域の内蔵 RAM をアプリへ返す。アプリが要れば自分で開く）
+    FFat.end();
+    appstore::g_flash = false;
+  }
+#if defined(BOARD_CORES3)
+  if (w == appstore::Where::Sd) {   // SD のバスを手放す（アプリが自分で SPI と SD を開く。画面と同じバス）
+    SD.end();
+    SPI.end();
+    sdstore::g_open = false;
+    sdstore::g_tried = false;
+  }
+#endif
+  esp_ota_mark_app_valid_cancel_rollback();   // アプリを読み込めた OS は正常
+  Serial.printf("[os] run %s %s (%u bytes, load %ums) heap=%u internal=%u psram=%u\n", rq.id, a->version.c_str(), (unsigned)len, (unsigned)loadMs,
+                ESP.getFreeHeap(), heap_caps_get_free_size(MALLOC_CAP_INTERNAL), ESP.getFreePsram());
+  Serial.flush();
+  ledger::put("osl", String("run ") + rq.id + " load=" + loadMs + "ms internal=" + heap_caps_get_free_size(MALLOC_CAP_INTERNAL) + " largest=" +
+                        heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));   // 次の OS が ver で出す（アプリが再起動で終わっても残る）
+  elfrun::Result r = elfrun::run(buf, len, rq.id, LAUNCHER_BOARD, 0);   // loop のタスク（16KB・SET_LOOP_TASK_STACK_SIZE）で動かす。ChaosHead の実測で 4.7KB
+  heap_caps_free(buf);
+  ledger::put("osl", String("ret ") + rq.id + " rc=" + r.rc + " err=" + r.err + " reloc=" + r.relocMs + "ms run=" + r.runMs + "ms");
+  if (!r.err.isEmpty()) { osRunErr = r.err; return; }   // 再配置に失敗した（アプリは動いていない）: そのまま一覧へ
+  Serial.printf("[os] app returned rc=%d after %ums\n", r.rc, (unsigned)r.runMs);
+  ledger::put("stay", "");   // 自分で終わった: 一覧に留まる
+  { Preferences pr; if (pr.begin("cdlaunch", false)) { pr.putUChar("stay", 1); pr.end(); } }
+  esp_restart();
+}
+#endif
 }  // namespace
 
 void setup() {
+#if defined(M5OS)
+  {
+    elfrun::Req rq;
+    if (elfrun::take(rq)) { osReqSeen = true; osRunEarly(rq); }   // アプリを実行したら戻らない（終われば再起動）。失敗したら一覧へ
+  }
+#endif
   selfUpdateEarly();   // 自己更新の写しで動くときの起動の回数（画面の部品より前。新しい版が初期化で落ちても factory へ戻れる）
   auto c = M5.config();
   c.output_power = false;
@@ -3095,7 +3511,7 @@ void setup() {
   M5.Power.M5pm1.setLedEnLevel(false);   // 電源の横の緑のライトを消す（コンパニオン・ChaosWatch と同じ。2026-12-05）
 #endif
   setCpuFrequencyMhz(80);   // 待ち受けが主。Wi-Fi は 80MHz でも使える
-#if defined(BOARD_CORES3)
+#if defined(BOARD_CORES3) || defined(M5OS)
   Serial.setRxBufferSize(sdremote::kRxBuffer);   // sdremote の put が応答を待たずに先送りする分（Serial.begin の前に）
 #endif
   Serial.begin(115200);
@@ -3142,8 +3558,24 @@ void setup() {
     ledger::remove("res");
     stayFlag = true;
   }
+#if defined(M5OS)
+  if (osRunErr.length()) {
+    stayFlag = true;
+    failedBoot = true;
+    failedReason = osRunErr;
+  }
+  {
+    String aid;
+    appstore::Where aw;
+    if (osWantAuto(aid, aw, stayFlag) && !splashStayTile(aid, true)) osLaunch(aid, aw);
+  }
+  esp_ota_mark_app_valid_cancel_rollback();   // 一覧まで来た OS は正常（自己更新の新しい面を確定する）
+  int autoSlot = -1;
+  if (false) {
+#else
   int autoSlot = -1;
   if (wantAuto(autoSlot, stayFlag) && !splashStay(autoSlot)) {
+#endif
     if (board::kHasSd) {   // SD に新しい版があれば、起動のとき入れ替える（SD が正本）
       rescanSd();
       buildRows();
@@ -3158,6 +3590,14 @@ void setup() {
   lastAct = millis();
   rescanSd();
   refreshFree();
+#if defined(M5OS)
+  if (osRunErr.length()) {
+    setResult(false, "起動できませんでした", osRunErr);
+    pendingBoot = -1;
+    go(Screen::Result);
+    return;
+  }
+#endif
   if (res.length()) {   // 形: ok|題|本文|起動できる区画の開始位置（-1 = なし）
     int a = res.indexOf('|'), b2 = res.indexOf('|', a + 1), c2 = res.indexOf('|', b2 + 1);
     if (a >= 0 && b2 > a && c2 > b2) {

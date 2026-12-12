@@ -110,6 +110,10 @@ int fetchApps(const Cfg &c, std::vector<App> &out, String &error, CatalogInfo *i
     a.sha256 = String((const char *)(o["sha256"] | ""));
     a.url = String((const char *)(o["url"] | ""));
     a.minLauncher = String((const char *)(o["min_launcher"] | ""));
+    a.elfUrl = String((const char *)(o["elf"]["url"] | ""));
+    a.elfSha256 = String((const char *)(o["elf"]["sha256"] | ""));
+    a.elfSha256.toLowerCase();
+    a.elfSize = o["elf"]["size"] | 0;
     a.size = o["size"] | 0;
     a.icon = sdcat::decodeIcon(o["icon"] | "");   // 任意。形が違えば空（色と頭文字のアイコンになる）
     a.color = o["color"] | "";
@@ -169,12 +173,21 @@ String resolveUrl(const Cfg &c, const String &u, const String &fallbackPath) {
 }  // namespace
 
 String binUrl(const Cfg &c, const App &a) { return resolveUrl(c, a.url, "/apps/" + a.id + "/bin"); }
+String elfUrl(const Cfg &c, const App &a) {
+  if (a.elfUrl.startsWith("http://") || a.elfUrl.startsWith("https://")) return a.elfUrl;   // GitHub の Release などはそのまま
+  return resolveUrl(c, a.elfUrl, "/apps/" + a.id + "/elf");
+}
 String launcherBinUrl(const Cfg &c, const LauncherOffer &o) { return resolveUrl(c, o.url, "/launcher/firmware"); }
 
 int fetchLauncher(const Cfg &c, LauncherOffer &out, String &error) {
   out = LauncherOffer();
   HTTPClient http;
-  if (!beginHttp(http, withBoard(api(c, "/launcher")))) {
+#if defined(M5OS)
+  const String lurl = withBoard(api(c, "/launcher")) + "&kind=m5os";   // M5OS の像（ランチャーの像とは別。届いた像の印でも確かめる）
+#else
+  const String lurl = withBoard(api(c, "/launcher"));
+#endif
+  if (!beginHttp(http, lurl)) {
     error = "アドレスが正しくありません";
     return -1;
   }
@@ -244,6 +257,31 @@ GetResult dataGet(const Cfg &c, const String &apiPath, const String &ifNoneMatch
     http.end();
     return r;
   }
+  if (code != 200) {
+    r.err = code > 0 ? String("エラー ") + code : String("通信できません（") + HTTPClient::errorToString(code) + "）";
+    http.end();
+    return r;
+  }
+  SinkStream ss(sink, user);
+  int n = http.writeToStream(&ss);
+  r.stopped = ss.stopped;
+  r.complete = n >= 0 && !ss.stopped;
+  if (n < 0 && !ss.stopped) r.err = String("受信が途中で切れました（") + n + "）";
+  http.end();
+  return r;
+}
+
+GetResult urlGet(const Cfg &c, const String &url, Sink sink, void *user, uint32_t timeoutMs) {
+  GetResult r;
+  HTTPClient http;
+  if (!beginHttp(http, url)) { r.err = "アドレスが正しくありません"; return r; }
+  http.setTimeout(timeoutMs);
+  http.setReuse(false);
+  http.setFollowRedirects(HTTPC_FORCE_FOLLOW_REDIRECTS);   // GitHub の Release は別の住所へ転送する
+  if (c.url.length() && url.startsWith(c.url)) authorize(http, c);   // 鍵は ControlDeck へだけ送る
+  else http.addHeader("User-Agent", String("ControlDeckLauncher/") + LAUNCHER_VERSION);
+  int code = http.GET();
+  r.code = code;
   if (code != 200) {
     r.err = code > 0 ? String("エラー ") + code : String("通信できません（") + HTTPClient::errorToString(code) + "）";
     http.end();
