@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """M5OS を機器へ入れる（ランチャーと全部のアプリを置き換える。docs/os.md 7 章）。
 
-手順（決まりは docs/rules.md）:
+手順（決まりは AGENTS.md）:
   1. ポートを他が使っていないか（fuser）・機器の MAC が --mac と同じかを確かめる。
   2. 全体（16MB）のバックアップを読む（--backup のファイルが既にあれば読まない）。
   3. bootloader（0x0）・区画表（0x8000）・OS（ota_0）を書く。otadata を消す（次は ota_0 の OS が起動する）。
