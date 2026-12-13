@@ -41,7 +41,7 @@
    - 入口は `apps/<id>/entry.cpp` の `extern "C" int app_main(int, char**)`（`setup()` と `loop()` を呼ぶ）。アプリのソースは変えずに、ネイティブと同じソースで動かす。
    - **使えない物**: 例外・RTTI・`thread_local`（1 つのタスクだけなら `-Dthread_local=` で static に）・`std::atomic`（コアの間の印は `volatile`＋`memw`、取り合いは `portENTER_CRITICAL`）・自分の OTA（`Update`）。
    - **OS が見せるのは `os/library.txt` のライブラリだけ。** 足りない記号はビルドで止まる。置き場は `tools/libcheck.py` の推奨で決める（5 章 2）。
-   - **スタック**: 既定 16KB。足りなければ `app.json` の `stack`（`push-elf --stack`）。あふれると `Stack canary` で落ちる。
+   - **スタック**: 既定 16KB。足りなければ `app.json` の `stack`（`push-elf --stack`）。あふれると `Stack canary` で落ちる。**アプリが作る裏のタスクも、スタックの高水位（`uxTaskGetStackHighWaterMark`）をログに出し、一番重い場面を通して残りが 4KB 以上あることを確かめてから入れる**（例 ChaosDiving の `[nbw] stack free min=`）。PSRAM に置いたスタックは溢れても落ちずに隣を壊すことがある。大きさの見当は PC の `g++ -fstack-usage` で関数ごとのフレームを見て、呼び出しの深さで足す（値で返す大きな構造体は呼ぶ側にも 1 つずつ載る。2026-12-13 ChaosDiving の隣の区を作るタスクは 20KB で残り 356B、海の区の入れ物 `Seabed` が 9KB で何段にも載っていた。40KB にして残り 15.5KB）。
    - **静的な大きな配列（4KB 以上）を置かない。** ELF では PSRAM に載るが、本体の版では DRAM に入り、溢れてリンクできない（2026-12-13 に 96KB で起きた）。大きな置き場は初めて使うときに `heap_caps_malloc(…, MALLOC_CAP_SPIRAM)` で取り、取れなければ遅い道に落とす。FreeRTOS のタスクの管理の部分（`StaticTask_t`）は内蔵 RAM から取る。
 3. **素材は 3 つの道を最初から用意する。** 本体（像に埋める基本の素材）・SD（CoreS3。全部を取り込む）・ストリーミング（ControlDeck から HTTP。StopWatch の主な道）。どれも無いときは基本の素材で止まらずに動く。
    - **道は自動で決まる**（利用者は設定しない）。OS が起動の直前に NVS `cdenv` を書き、アプリは shim の `launcher::assets::begin(id, 表, 数)`・`read(...)` を呼ぶだけ。順は SD → ストリーミング → 本体。
