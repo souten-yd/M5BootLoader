@@ -30,16 +30,16 @@ inline bool settingsKey() {
 }
 
 namespace vk {
-struct Key { uint32_t until = 0; bool on = false; };
+struct Key { uint32_t until = 0, dur = 0; bool on = false, started = false; };   // dur は最初に当てたコマから数える（命令の後に loop が止まっても押す長さが縮まない）
 inline Key a, b, pwr;
 inline int tapX = -1, tapY = -1;
 }  // namespace vk
 
 inline void vkeyPress(uint8_t mask, uint32_t ms) {
-  const uint32_t u = millis() + (ms ? ms : 1);
-  if (mask & 1) vk::a = {u, true};
-  if (mask & 2) vk::b = {u, true};
-  if (mask & 4) vk::pwr = {u, true};
+  const vk::Key k{0, ms ? ms : 1, true, false};
+  if (mask & 1) vk::a = k;
+  if (mask & 2) vk::b = k;
+  if (mask & 4) vk::pwr = k;
 }
 inline void vtap(int x, int y) { vk::tapX = x; vk::tapY = y; }
 inline bool vtapTake(int& x, int& y) {
@@ -55,6 +55,7 @@ inline void update() {
   auto apply = [now](m5::Button_Class& btn, const m5::Button_Class& saved, vk::Key& k) {
     if (!k.on) return;
     btn = saved;
+    if (!k.started) { k.started = true; k.until = now + k.dur; }
     const bool press = int32_t(k.until - now) > 0;
     btn.setRawState(now, press);
     if (!press && int32_t(now - k.until) >= 60) k.on = false;   // 離しも 60ms 与え続ける（揺れ止めの間の 1 回だけでは離しが入らず、押したままに残った。2026-12-13 CoreS3 の電源）
