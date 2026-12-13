@@ -29,7 +29,7 @@
 5. **USB シリアルの扱い。**
    - 口を開くと機器が起動し直すことがある。起動が静まる前（約 4 秒）に書くと口が詰まる。道具（`sdctl.py`・`seq.py`）は待ってから書く。
    - 開き直すと OS のホームへ戻る。`launch` と試しの命令は **1 つの台本で**送る: `tools/seq.py <口> "launch <id>" until:60:"<返事>":"<命令>" wait:10 "perf" …`（`until:` は起動の時間の揺れを吸収して送り直す）。
-   - 詰まったら、読むだけの操作でリセットする: `esptool --port <口> --after hard_reset read_flash 0x8000 0x20 x.bin`。
+   - 詰まったら、読むだけの操作でリセットする: `esptool --port <口> --after hard_reset read_flash 0x8000 0x20 x.bin`。 `push-elf` の直後の `seq.py` が何も返さずに止まることがある（2026-12-14 に 2 回）。置いた後はこのリセットを挟んでから測る。
    - Claude の Bash は SIGTERM を止めるので、長い道具は `timeout -s KILL` で囲む。
 6. **試しで変えた機器の設定（音を消す・画質など）は、試しの直後に戻す。** 試しの版を置いたら、終わったときに出している版へ戻して知らせる。
 7. **困ったとき**: OS がおかしい・起動しない → 控えを `esptool write_flash 0 <控え>` で全部書く。OS だけ入れ直す → `os_install.py --keep-ffat`。アプリが起動しない → OS の `ver` の `last=` と reset の理由を見て、落ちた番地を `tools/elfaddr.py` で引く（5 章）。
