@@ -172,8 +172,8 @@ void loop() {
 #include "launcher_keys.h"   // shim/ から写す
 
 void loop() {
-  M5.update();
-  if (launcher::settingsKey()) { /* 設定の画面を開く（開いていれば閉じる）。遊びの最中で開けない場面なら何もしない */ }
+  launcher::update();   // M5.update() の代わり（USB の試しの命令の仮想のボタン launcher::vkeyPress を入れる）
+  if (launcher::settingsKey()) { /* 設定の画面を開く（開いていれば閉じる）。遊びの最中なら、遊びを止めてから開き、閉じたら続きから */ }
   // 単独のキーの操作は「離したとき」に動かし、2 つを押していた間の離しは無視する（長押しの途中で画面が動かない）
   static bool both = false;
   if (launcher::settingsKeysHeld()) both = true;
@@ -182,7 +182,17 @@ void loop() {
 }
 ```
 
-手本は ChaosDiving の `src/main.cpp` の `settingsByKey`（港と港から入る画面で開く。潜水の最中は開かない）。
+手本は ChaosDiving の `src/main.cpp` の `settingsByKey`・`settingsToggle`（港と港から入る画面では港の上に開く。潜水の最中は潜水を止めて、その上に設定を描く＝`openDivePause`・`divePauseTick`、`src/screens_fw.h` の `v3fw::pauseBegin`・`pauseDraw`）。
+
+試しの命令で、ボタンとタップを USB から押して確かめる（ChaosDiving の例）:
+
+```
+t key ab 1000   # StopWatch: A と B を 1 秒（設定を開く）
+t key pwr       # CoreS3: 電源の短押し
+t tap 183 401   # 画面の座標をタップ
+t ui            # 今の画面 id・設定が開いているか・潜水を止めているか
+t shot          # いま送ってある面を送る → tools/shot2png.py <記録> out.png
+```
 
 ビルドの通る最小の例は `examples/assets_demo/main.cpp`（このリポジトリで `pio run -e assets_demo_stopwatch` / `-e assets_demo_cores3`。実機には書かない）。
 
