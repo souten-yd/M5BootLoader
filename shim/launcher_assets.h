@@ -31,6 +31,9 @@ struct Builtin {
   uint32_t size;
 };
 
+// 裏のタスクで Wi-Fi から大きな物を取るとき、受け取りの合間に譲るタスク（setYieldTask で決める。そのタスクの読みだけ 4KB ごとに 1 tick 休む＝同じコアの loop を止めない）
+inline TaskHandle_t &yieldTask() { static TaskHandle_t t = nullptr; return t; }
+inline void setYieldTask(TaskHandle_t t) { yieldTask() = t; }
 namespace detail {
 
 inline String norm(const char *path) {   // 先頭の / を除く
@@ -184,10 +187,13 @@ struct HttpSource : Source {
         }
         size_t done = 0;
         if (!skip) {
+          const bool yld = yieldTask() && xTaskGetCurrentTaskHandle() == yieldTask();
           while (done < n && millis() - t0 < 15000) {
-            int r = st->readBytes(out + done, n - done);
+            const size_t want = yld ? std::min<size_t>(n - done, 4096) : n - done;
+            int r = st->readBytes(out + done, want);
             if (r <= 0) break;
             done += r;
+            if (yld) vTaskDelay(1);
           }
         }
         ok = !skip && done == n;
