@@ -48,6 +48,7 @@
    - **StopWatch は Wi-Fi で少しずつ、CoreS3 は SD に全部**（2026-12-08 利用者）。CoreS3 の SD は、目録の素材の目録（`data-index`）から OS が差分で取り込む（`sdsync <id>`）。`.cdsync/` と `*.part` はアプリが触らない。
    - 機器が話す相手は ControlDeck（LAN）だけ。場面の前にまとめて取り、遊んでいる最中に通信を待たない。取った素材は大きさ・照合の値が合ったときだけ使う。
    - CoreS3 の SD は画面と同じ SPI。SD を触る前に画面の転送を終わらせ（`waitDMA`＋`endWrite`）、`SPI.end()` は呼ばない。SD のファイルは開いたまま持つ（shim の `SdSource::openCached`）。
+   - **素材を裏のタスク（loop と別のタスク）で読むのは、shim の `launcher::assets::backgroundSafe()` が true のときだけ**。SD の道か、取った物を SD へ書き戻すとき（CoreS3）は false で、loop の中で区切りながら読む。裏のタスクが SD を読むと、画面の送りを終える処理が loop の SPI の錠を返して FreeRTOS の assert で落ちる（2026-12-13 ChaosDiving 0.9.21〜0.9.22 の CoreS3 で、区の境目で再起動した）。
 4. **shim を入れる**（`shim/` の `launcher_shim.h`・`launcher_assets.h` と、それが読む `launcher_env.h`・`launcher_chain.h`・`launcher_plan.h`・`launcher_wifi.h`、タッチの補正を使うなら `launcher_touch.h`、設定を開く物理ボタンは `launcher_keys.h`）。 **shim の正本はこのリポジトリの `shim/`。アプリへは毎回まるごと写し、アプリの側で直さない**（直すときは正本を直してから写す。ELF のビルド `build_apps.sh` はアプリの `shim/` を使うので、写し忘れると正本の直しが効かない。2026-12-14 に ChaosDiving の写しが古く、予備の Wi-Fi が入っていなかった）。`setup()` の最初で `launcher::begin("<id>", 版)`、戻る操作は `launcher::back()`（音を鳴らすアプリは前に音を止める）。座標を使う直前に `launcher::touchFix(x, y)`。
 5. **セーブは NVS（Preferences）の名前空間＝id に置く。** OS の入れ替えでも残る。フラッシュの面・SPIFFS には置かない。
    - **機器のあいだの同期は OS がする**（ホームが出て 2.5 秒後に 1 回。自動起動・USB の `launch` ではホームを通らないので走らない。自動起動の前の同期は入れない＝2026-12-14 利用者）。同期するアプリは `app.json` に `"save": {"sync": true, "exclude": [機器ごとの鍵]}`。音量・画質・タッチの補正など機器ごとに違ってよい鍵は必ず `exclude` に入れる。

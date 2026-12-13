@@ -289,6 +289,15 @@ inline void begin(const char *id, const Builtin *table = nullptr, size_t n = 0, 
 
 inline bool size(const char *path, uint32_t &n) { auto &s = detail::st(); return s.began && s.chain.size(path, n); }
 inline bool read(const char *path, uint32_t off, void *out, size_t n) { auto &s = detail::st(); return s.began && s.chain.read(path, off, out, n); }
+// アプリの裏のタスク（loop と別のタスク）から read してよいか。SD の道か、取った物を SD へ書き戻す（sink）ときは false。
+// CoreS3 の SD は画面と同じ SPI で、読む前に画面の送りを終える（quiesce → M5.Display.endWrite）。裏のタスクがこれを呼ぶと、
+// loop が持っている SPI の錠を別のタスクが返して FreeRTOS の assert で落ちた（2026-12-13 ChaosDiving 0.9.21〜0.9.22）。false のときは loop で読む
+inline bool backgroundSafe() {
+  auto &s = detail::st();
+  if (!s.began || s.chain.sink) return false;
+  for (int i = 0; i < s.chain.plan.n; i++) if (s.chain.plan.r[i] == Route::Sd) return false;
+  return true;
+}
 // 最後に成功した道（診断・画面の表示用）。0=SD 1=ストリーミング 2=本体、取れていなければ -1
 inline int lastRoute() { auto &s = detail::st(); return s.chain.hasLast ? (int)s.chain.last : -1; }
 
