@@ -17,7 +17,7 @@ AGENTS.md（3 章 アプリを作るとき・7 章 取り込むとき）。
 | SoC・PSRAM | ESP32-S3R8・**OPI** 8MB（`memory_type = qio_opi`） | ESP32-S3・**QSPI** 8MB（`memory_type = qio_qspi`） |
 | board（PlatformIO） | `esp32s3box`（専用の定義が無い。ピンは M5Unified が実行時に判定） | `m5stack-cores3` |
 | 画面 | 丸い AMOLED 466×466（M5GFX のパネルは 468×468・横に 6px ずれ）。320×240 の画面は等倍のまま中央に収まる（対角 400 < 466） | 液晶 320×240（SPI） |
-| 入力 | タッチ・2 つのキー（A 黄・B 青）。ランチャーと同じく短押し＝次・決定、長押し＝前・戻るにそろえると迷わない | タッチだけ。画面の下の帯を ボタン（前・次・決定・戻る）にする |
+| 入力 | タッチ・2 つのキー（A 黄・B 青）。ランチャーと同じく短押し＝次・決定、長押し＝前・戻るにそろえると迷わない。**2 つ同時の長押し（0.8 秒）＝設定を開く**（3.4） | タッチ。画面の下の帯を ボタン（前・次・決定・戻る）にする。**電源ボタンの短押し＝設定を開く**（3.4。長押しの電源断はそのまま） |
 | SD | 無い | マイクロ SD（SPI。**画面と同じバス**。4.3） |
 | 音 | ES8311・スピーカー（M5.Speaker）。32kHz で実績 | M5.Speaker。32kHz で実績 |
 | その他 | BMI270・振動。**IMU が画面に対して 90 度ずれて付いている**（下の 2.1。補正が要る） | BMI270（補正は要らない） |
@@ -158,6 +158,31 @@ void loop() {
   // 戻る操作（例: B の長押し）で M5.Speaker.stop(); launcher::back();
 }
 ```
+
+### 3.4 設定の画面と、開く物理ボタン（全アプリで必ず入れる）
+
+どのアプリも設定の画面（少なくとも音と画質）を持ち、同じ物理ボタンで開けるようにする。決まりは AGENTS.md 3 章。
+
+| 機種 | 開く・閉じる操作 |
+|---|---|
+| CoreS3 | 電源ボタンの短押し（`M5.BtnPWR.wasClicked()`） |
+| StopWatch | A と B を同時に 0.8 秒押し続ける |
+
+```cpp
+#include "launcher_keys.h"   // shim/ から写す
+
+void loop() {
+  M5.update();
+  if (launcher::settingsKey()) { /* 設定の画面を開く（開いていれば閉じる）。遊びの最中で開けない場面なら何もしない */ }
+  // 単独のキーの操作は「離したとき」に動かし、2 つを押していた間の離しは無視する（長押しの途中で画面が動かない）
+  static bool both = false;
+  if (launcher::settingsKeysHeld()) both = true;
+  if (both) { if (!M5.BtnA.isPressed() && !M5.BtnB.isPressed()) both = false; }
+  else if (M5.BtnA.wasReleased()) { /* 次・決定 */ }
+}
+```
+
+手本は ChaosDiving の `src/main.cpp` の `settingsByKey`（港と港から入る画面で開く。潜水の最中は開かない）。
 
 ビルドの通る最小の例は `examples/assets_demo/main.cpp`（このリポジトリで `pio run -e assets_demo_stopwatch` / `-e assets_demo_cores3`。実機には書かない）。
 

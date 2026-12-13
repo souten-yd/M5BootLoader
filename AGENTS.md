@@ -48,7 +48,7 @@
    - **StopWatch は Wi-Fi で少しずつ、CoreS3 は SD に全部**（2026-12-08 利用者）。CoreS3 の SD は、目録の素材の目録（`data-index`）から OS が差分で取り込む（`sdsync <id>`）。`.cdsync/` と `*.part` はアプリが触らない。
    - 機器が話す相手は ControlDeck（LAN）だけ。場面の前にまとめて取り、遊んでいる最中に通信を待たない。取った素材は大きさ・照合の値が合ったときだけ使う。
    - CoreS3 の SD は画面と同じ SPI。SD を触る前に画面の転送を終わらせ（`waitDMA`＋`endWrite`）、`SPI.end()` は呼ばない。SD のファイルは開いたまま持つ（shim の `SdSource::openCached`）。
-4. **shim を入れる**（`shim/` の `launcher_shim.h`・`launcher_assets.h` と、それが読む `launcher_env.h`・`launcher_chain.h`・`launcher_plan.h`・`launcher_wifi.h`、タッチの補正を使うなら `launcher_touch.h`）。`setup()` の最初で `launcher::begin("<id>", 版)`、戻る操作は `launcher::back()`（音を鳴らすアプリは前に音を止める）。座標を使う直前に `launcher::touchFix(x, y)`。
+4. **shim を入れる**（`shim/` の `launcher_shim.h`・`launcher_assets.h` と、それが読む `launcher_env.h`・`launcher_chain.h`・`launcher_plan.h`・`launcher_wifi.h`、タッチの補正を使うなら `launcher_touch.h`、設定を開く物理ボタンは `launcher_keys.h`）。`setup()` の最初で `launcher::begin("<id>", 版)`、戻る操作は `launcher::back()`（音を鳴らすアプリは前に音を止める）。座標を使う直前に `launcher::touchFix(x, y)`。
 5. **セーブは NVS（Preferences）の名前空間＝id に置く。** OS の入れ替えでも残る。フラッシュの面・SPIFFS には置かない。
    - **機器のあいだの同期は OS がする**（ホームが出て 2.5 秒後に 1 回。自動起動・USB の `launch` ではホームを通らないので走らない。自動起動の前の同期は入れない＝2026-12-14 利用者）。同期するアプリは `app.json` に `"save": {"sync": true, "exclude": [機器ごとの鍵]}`。音量・画質・タッチの補正など機器ごとに違ってよい鍵は必ず `exclude` に入れる。
    - 初めて同期を入れるときは、両方の機器のセーブを比べ、進んでいる方を先に送る（手元に中身があると、それが最新になる）。送る前に両方を `save export <id>` で PC に控える。
@@ -56,7 +56,10 @@
 7. **StopWatch の IMU は画面に対して 90 度ずれている。** 傾きを使うアプリは `M5.begin()` の直後に StopWatch だけ `M5.Imu.setAxisOrder(axis_y_pos, axis_x_neg, axis_z_pos)`。
 8. **ホームのアイコン**は何もしなくても出る（id の色と頭文字）。絵は `app.json` の `icon`（32×32・RGB565・LE・base64）と `color`。四隅には大事なものを置かない（状態の印が重なる）。
 9. **画質を選べるようにする**（2026-12-14 利用者「ゲームのように画質を選べるとよい」）。重い層はプリセット（高・中・軽）＋カスタム（項目ごと）で切れる形に作り、設定は機器ごとの NVS に置いて同期から外す。見た目が変わる変更は、PC で比べる絵を作って利用者に選んでもらってから入れる。
-10. **試しの命令を最初から持つ**: USB シリアルで場面へ飛ぶ・測る・戻る（例 ChaosDiving の `t dive`・`t end`・`t back`・`perf`・`t prof`・`t heapmap`）。実機の試験はこれで回す。
+10. **設定の画面を必ず持ち、物理ボタンで開けるようにする**（2026-12-14 利用者）。CoreS3 は電源ボタンの短押し、StopWatch は 2 つのキーの同時の長押し（0.8 秒）。判定は shim の `launcher::settingsKey()`（`launcher_keys.h`）を `M5.update()` の後に毎ループ 1 回呼ぶだけにし、アプリごとに作らない。設定には少なくとも音と画質（9）を置く。
+    - 2 つのキーを同時に押している間（`launcher::settingsKeysHeld()`）は、単独のキーの操作を動かさない（単独のキーは離したときに動かすと、長押しの途中の押し始めで画面が動かない）。
+    - 遊びの最中（潜水・対戦など）に開けない場面は、無視してよい。どこで開けるかを説明書かアプリの画面に書く。
+11. **試しの命令を最初から持つ**: USB シリアルで場面へ飛ぶ・測る・戻る（例 ChaosDiving の `t dive`・`t end`・`t back`・`perf`・`t prof`・`t heapmap`）。実機の試験はこれで回す。
 
 ## 4. 軽量化（速さとメモリ）
 
