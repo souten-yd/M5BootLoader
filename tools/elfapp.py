@@ -142,11 +142,14 @@ def main():
     tool = os.path.dirname(cxx)
     prefix = os.path.basename(cxx)[:-len('g++')]
     defs = ['-D' + d for d in m['defines']] + ['-D' + d for d in a.defs]
-    incs = []
+    # アプリの -I を先に置く（2026-12-13）。OS の env の build の組には M5BootLoader 自身の shim/ が入っていて、後ろに置くと
+    # アプリの shim/ の写しではなく、ビルドを走らせた checkout の shim/ を作業中のまま使っていた（本体の版と ELF で shim が違いうる）
+    incs = ['-I' + os.path.abspath(i) for i in a.incs]
     for group in ('build', 'compatlib'):   # toolchain の組は渡さない（コンパイラ自身が知っている。渡すと picolibc のヘッダが混ざる）
         incs += ['-I' + i for i in m['includes'].get(group, [])]
-    incs += ['-I' + os.path.abspath(i) for i in a.incs] + ['-I' + os.path.join(ROOT, 'os'), '-I' + os.path.join(ROOT, 'shim')]
-    work = os.path.join(ROOT, '.pio', 'elfapp', os.path.splitext(os.path.basename(a.out))[0])
+    incs += ['-I' + os.path.join(ROOT, 'os'), '-I' + os.path.join(ROOT, 'shim')]
+    # 途中の .o は出力の隣に置く（前は checkout の .pio/elfapp/<名前> の 1 か所で、同じ checkout で 2 人が同時に作ると上書きし合った）
+    work = os.path.join(os.path.dirname(os.path.abspath(a.out)), '.obj-' + os.path.splitext(os.path.basename(a.out))[0])
     os.makedirs(work, exist_ok=True)
     objs = []
     for s in a.srcs:
