@@ -130,16 +130,20 @@ struct HttpSource : Source {
     if (failUntil && (int32_t)(millis() - failUntil) < 0) return false;
     WiFi.mode(WIFI_STA);
     // 近道（2026-12-13）: 前につながった接続先のチャンネルと BSSID（NVS cdwfast。shim が書く）へ直接つなぐ。全チャンネルを探さない（StopWatch で 7.2 秒かかっていた）。
-    // 4 秒でつながらなければ（親機のチャンネルが変わったなど）、下のふつうの探し方へ
-    {Preferences fp;String fs;uint8_t fb[6]={};uint8_t fch=0;
+    // 4 秒でつながらなければ（親機のチャンネルが変わったなど）、下のふつうの探し方へ。
+    // 近道はプライマリだけ（予備で入った記録で近道すると「両方見えるならプライマリ」の規則を飛ばす）・起動後の最初の 1 回だけ（圏外で読むたびに 4 秒を足さない）。
+    // 失敗したら記録を消す（2026-12-13 レビュー）
+    static bool fastTried = false;
+    if (!fastTried) { fastTried = true; Preferences fp;String fs;uint8_t fb[6]={};uint8_t fch=0;
      if (fp.begin("cdwfast", true)) { fs = fp.getString("ssid", ""); fch = fp.getUChar("ch", 0); if (fp.getBytes("bssid", fb, 6) != 6) fch = 0; fp.end(); }
-     if (fch && fs.length() && (fs == ssid || (ssid2.length() && fs == ssid2))) {
+     if (fch && fs.length() && fs == ssid) {
        WiFi.setScanMethod(WIFI_FAST_SCAN);
-       WiFi.begin(fs.c_str(), (fs == ssid ? pass : pass2).c_str(), fch, fb);
+       WiFi.begin(ssid.c_str(), pass.c_str(), fch, fb);
        uint32_t t0 = millis();
        while (WiFi.status() != WL_CONNECTED && millis() - t0 < 4000) delay(20);
        if (WiFi.status() == WL_CONNECTED) { Serial.printf("[shim] wifi: fast %lums\n", (unsigned long)(millis() - t0)); failUntil = 0; return true; }
        Serial.println("[shim] wifi: fast failed");
+       if (fp.begin("cdwfast", false)) { fp.clear(); fp.end(); }
        WiFi.disconnect(false, false); delay(100);
      }}
     WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
@@ -161,7 +165,7 @@ struct HttpSource : Source {
     if (used >= 0) Serial.printf("[shim] wifi: %s\n", used == launcher::wifi::Secondary ? "secondary" : "primary");
     if (WiFi.status() == WL_CONNECTED) {
       failUntil = 0;
-      {Preferences fp; if (fp.begin("cdwfast", false)) { const uint8_t *b = WiFi.BSSID(); fp.putString("ssid", WiFi.SSID()); fp.putUChar("ch", uint8_t(WiFi.channel())); if (b) fp.putBytes("bssid", b, 6); fp.end(); }}   // 次の近道のために覚える（パスワードは書かない）
+      if (WiFi.SSID() == ssid) {Preferences fp; if (fp.begin("cdwfast", false)) { const uint8_t *b = WiFi.BSSID(); fp.putString("ssid", WiFi.SSID()); fp.putUChar("ch", uint8_t(WiFi.channel())); if (b) fp.putBytes("bssid", b, 6); fp.end(); }}   // 次の近道のために覚える（パスワードは書かない）
       return true;
     }
     failUntil = millis() + 30000;
