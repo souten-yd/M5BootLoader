@@ -33,6 +33,17 @@ inline std::string withBoard(const std::string &url, const char *board) {
   return base + "?board=" + board + frag;
 }
 
+// Only the resident ELF loader requests this catalogue format.
+inline std::string appCatalog(const std::string &url, const char *board, bool m5os) {
+  std::string selected = withBoard(url, board);
+  if (!m5os) return selected;
+  const auto hash = selected.find('#');
+  const auto pos = hash == std::string::npos ? selected.size() : hash;
+  const bool queried = selected.substr(0, pos).find('?') != std::string::npos;
+  selected.insert(pos, queried ? "&kind=m5os" : "?kind=m5os");
+  return selected;
+}
+
 // 目録の項目が自分の機種のものか。board の無い項目は StopWatch 用（board を知らない古い ControlDeck の目録）。
 inline bool forBoard(const char *entryBoard, const char *me) {
   std::string e = entryBoard ? entryBoard : "";

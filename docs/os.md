@@ -203,3 +203,10 @@ python3 tools/os_install.py --board stopwatch --port /dev/ttyACM0 --mac <MAC> --
 ## 11. 起動と処理の速さ
 
 [perf-checklist.md](perf-checklist.md) の 22 章へ移した（軽量化の文書を 1 本にするため・2026-12-14）。
+
+
+### ControlDeck の機種別 ELF 目録
+
+常駐 M5OS は `/api/v1/companion/device/apps?board=<機種>&kind=m5os` を使う。機器の鍵で認証し、`elf:{url,sha256,size}` のある自機種の行から取得。本体の従来ランチャーは `kind` を送らず、ELF だけの行は受け取らない。Companion の正式ビルドは `M5OS-APP:1|companion|<機種>|` をELF内に持ち、別機種の取り違いを ControlDeck の取り込みで止める。仕組みとしては CoreS3 の SD（なければ内蔵 FAT）、StopWatch の内蔵 FAT に置き終えてから起動する。
+
+現行の公式起動は「保存が済んでから起動」。保存しない試作は `d506322` の StopWatch で確認したが、当時の自由 URL 実行入口は現行には無い。将来「保存せず試す」を追加するなら、正規目録の機種・ID・SHAだけを一回の早期起動要求にし、認証して全量を長さ上限内のPSRAMへ取り、SHAが一致するまで再配置しない。取得と配置を合わせたPSRAM・起動後の空きを測り、失敗時は領域を解放してホームへ。専用ファイルや既存のSD/FATデータには手を触れない。この別案は未実装。

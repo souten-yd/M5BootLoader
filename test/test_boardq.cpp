@@ -19,6 +19,12 @@ int main() {
   CHECK(withBoard("http://h/a#f", "cores3") == "http://h/a?board=cores3#f");
   CHECK(withBoard("http://h/a", "") == "http://h/a" && withBoard("http://h/a", nullptr) == "http://h/a");
 
+  SECTION("常駐 M5OS の目録だけ kind=m5os を送る");
+  CHECK(appCatalog("http://h/apps", "cores3", true) == "http://h/apps?board=cores3&kind=m5os");
+  CHECK(appCatalog("http://h/apps", "stopwatch", true) == "http://h/apps?board=stopwatch&kind=m5os");
+  CHECK(appCatalog("http://h/apps", "stopwatch", false) == "http://h/apps?board=stopwatch");
+  CHECK(appCatalog("http://h/apps?x=1#f", "cores3", true) == "http://h/apps?x=1&board=cores3&kind=m5os#f");
+
   SECTION("自分の機種の項目だけ");
   CHECK(forBoard("cores3", "cores3") && !forBoard("cores3", "stopwatch"));
   CHECK(forBoard("", "stopwatch") && forBoard(nullptr, "stopwatch"));   // board なし＝古い ControlDeck＝StopWatch 用
