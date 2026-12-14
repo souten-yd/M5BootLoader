@@ -43,3 +43,64 @@ requiring an offline app. Tiny payload trials can turn Wi-Fi off, but a later la
 game may use a separate, read-only, authenticated on-demand asset session. Such a
 session needs its own scoped asset contract and teardown and cannot silently
 install or cache to FFat; it is not implemented or validated here.
+
+## Result-preserving compile gate (StopWatch, still disconnected)
+The original ELF request API continues returning only the loader status. The new
+`esp_elf_request_result()` writes the app's result separately, only after normal return.
+`elfrun::runReturning()` calls the same relocation, constructors, and finalization logic
+synchronously without calling any launcher, storage/ledger or reset entrypoint.
+The returning path does not print the relocated entry address; ordinary startup still logs it.
+No menu, catalogue, USB command or OS setup path invokes this function.
+
+A review build can link the exact `m5os_reviewed_komugi_ram` entry with
+`-DM5OS_ENABLE_KOMUGI_RAM_ENTRY=1 -Wl,-u,m5os_reviewed_komugi_ram`. This admits only
+the audited StopWatch Komugi artifact (11,308 B, SHA-256
+`af4b202cfe6a04087092480b315b5dc63993081594aebe6867ea00beeef2c78e`)
+from the caller-owned aligned PSRAM buffer; failed verification causes no relocation
+or execution. Results 42/43/44/45 belong to the app, not the loader. The caller still
+owns display recovery, allocation lifetime, exclusive execution, and crash recovery.
+Do not flash this review build merely to obtain the entry, and do not treat this
+single native allowlist as a sandbox or a general-purpose RAM app launcher.
+
+## Starwake offline entry (separate compile/link experiment)
+`m5os_run_reviewed_starwake_offline` is linked only in an explicit
+`M5OS_ENABLE_REVIEWED_STARWAKE_OFFLINE` review image; no boot, USB, Wi-Fi,
+catalogue or UI caller invokes it. The board is selected by the compiled OS,
+not by untrusted caller arguments. The pinned offline artifacts from Starwake
+`66ec60ab9f2542832cd2c89a4c3fef736e52fdd0` are:
+
+| Board | ID | ELF bytes | SHA-256 |
+| --- | --- | ---: | --- |
+| CoreS3 | starwake | 13576 | 28dda4683dd266d1fecb79cdabe23f4a4693d76abbea9f389b23cae6f4192727 |
+| StopWatch | starwake | 12296 | 0295c92b0819f58bd244b986def0d847da3e64f0934d1e61d71fc3b7bd91a2a8 |
+
+The entry rejects missing radio status getters, an initialized Bluetooth
+controller, enabled NimBLE host, **any linked #30 game BLE host/stub**, a board
+or native ABI mismatch, nonaligned/non-PSRAM bytes, insufficient contiguous
+memory, or a different marker/digest. It double-checks radio state immediately
+before relocation. The getter ABI is verified against the ESP32-S3 SDK object:
+the controller getter reads a status variable; the host getter null-checks its
+host pointer. Neither initializes the radio. Their states are not used as
+evidence of a successful #30 teardown; that integration remains disabled.
+The build explicitly links only these getters with the offline entry:
+
+```sh
+PLATFORMIO_BUILD_FLAGS='-DM5OS_ENABLE_REVIEWED_STARWAKE_OFFLINE=1 -DM5OS_STARWAKE_TARGET=2 -Wl,-u,m5os_run_reviewed_starwake_offline -Wl,-u,esp_bt_controller_get_status -Wl,-u,ble_hs_is_enabled' \
+   bash tools/build_os.sh stopwatch # use M5OS_STARWAKE_TARGET=1 with cores3
+```
+
+Flag value 0 or an undefined feature flag does not compile the entry. Opt-in
+requires an explicit known target matching the compiled board; unknown targets
+fail the build. The radio checks mean Bluetooth controller IDLE and NimBLE
+disabled, not Wi-Fi disabled. An existing trusted Wi-Fi streaming transport may
+bring bytes to PSRAM; the offline Starwake app never calls Wi-Fi itself.
+
+The real artifact imports are compared with the OS export list for each board.
+The trusted caller must own the aligned PSRAM allocation for the entire
+execution and provide exclusion with other native/radio lifecycles. Pointer
+checks show the memory region, not ownership. The 512 KiB contiguous reserve
+is a conservative provisional gate, not a guarantee of sufficient runtime memory.
+Failures return statuses; no FFat/SD/NVS, OTA, provisioning, reboot, or diagnostics
+path is called. No download or token handling is added. These exact builds are
+engineering review artifacts, not images for physical flashing; the native
+applications and radios have not run in device QA.

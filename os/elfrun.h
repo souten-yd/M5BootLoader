@@ -7,6 +7,9 @@
 
 namespace elfrun {
 
+// Bump if the resident ELF marker, argc/argv contract or exported ABI becomes incompatible.
+inline constexpr uint32_t residentAbiRevision = 1;
+
 struct Req {
   char id[24] = {};
   uint8_t where = 0;   // appstore::Where
@@ -28,6 +31,14 @@ struct Result {
 // buf（PSRAM・4 バイト境界・len バイト）の ELF を再配置して、専用のタスクで app_main(argc, argv) を呼ぶ。戻るまで待つ。
 // buf は呼び出し側が返す（再配置の後は要らない）。stackBytes は内蔵 RAM に取る。0 なら呼んだタスクでそのまま動かす
 Result run(const uint8_t *buf, size_t len, const char *id, const char *board, uint32_t stackBytes = 24 * 1024);
+
+struct Returned {
+  Result loader;
+  bool returned = false;
+  int appCode = 0;
+};
+// Only in caller task; no launcher bookkeeping, storage, or restart.
+Returned runReturning(const uint8_t *buf, size_t len, const char *id, const char *board);
 
 // いま ELF アプリを実行中か（記号の差し替えの関数が見る）
 bool appRunning();

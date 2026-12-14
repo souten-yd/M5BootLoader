@@ -1417,6 +1417,11 @@ int esp_elf_relocate_source(esp_elf_t *elf, const elf_source_t *src)
  */
 int esp_elf_request(esp_elf_t *elf, int opt, int argc, char *argv[])
 {
+    return esp_elf_request_result(elf, opt, argc, argv, NULL);
+}
+
+int esp_elf_request_result(esp_elf_t *elf, int opt, int argc, char *argv[], int *app_result)
+{
     if (!elf || !(elf->entry)) {
         return -EINVAL;
     }
@@ -1434,8 +1439,11 @@ int esp_elf_request(esp_elf_t *elf, int opt, int argc, char *argv[])
         esp_elf_run_lifecycle_array(elf->init_array, elf->init_count, elf->init_reverse);
     }
 
-    elf->entry(argc, argv);
+    int returned = elf->entry(argc, argv);
     elf->lifecycle_busy = false;
+    if (app_result) {
+        *app_result = returned;
+    }
 
     return 0;
 }
