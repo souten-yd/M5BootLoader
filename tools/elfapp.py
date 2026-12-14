@@ -186,6 +186,10 @@ def main():
             extra = app_parts(a.env, nm, tool, prefix, work, missing)
     run([cxx] + LINK_FLAGS + objs + extra + ['-o', raw])
     run([os.path.join(tool, prefix + 'strip')] + STRIP_FLAGS + [raw, '-o', a.out])
+    # 再配置が、OS の読み手が写す節の中を指すか（外を指すと実機の読み込みで止まる。2026-12-14 Companion 0.6.0）
+    chk = subprocess.run([sys.executable, os.path.join(ROOT, 'tools', 'elfcheck.py'), a.out], capture_output=True, text=True)
+    if chk.returncode != 0:
+        sys.exit(chk.stdout.strip() or 'ELF の検査に失敗')
     # 足りない記号を OS の表と比べる
     und = run([nm, '-D', '--undefined-only', a.out]).split()
     und = sorted({u for u in und if u != 'U'})

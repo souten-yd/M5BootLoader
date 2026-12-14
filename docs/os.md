@@ -30,11 +30,11 @@ StopWatch（2026-12-12）。速さが揃ったのは内蔵 RAM の直しの後�
 | アプリ | StopWatch（本体） | CoreS3（SD） | 備考 |
 |---|---|---|---|
 | ChaosHead 0.4.3 | 18.3fps | 16.4fps | |
-| ChaosDiving 0.8.7 | 起動 | 起動（タイトルまで） | stack 32KB |
+| ChaosDiving 0.9.37（2026-12-14） | 潜水 76ms（高） | 潜水 47ms | stack 32KB |
 | SplashBox | 36fps | 起動 | フォント 28・32 はアプリが持つ |
-| ChaosWatch | 34fps | 61fps | stack 24KB |
+| ChaosWatch | 34fps | 61fps | stack 24KB。2026-12-14 に shim を正本へ（古い shim は otadata を消していた。ChaosWatch PR #13） |
 | KarageDungeon | 起動 | 起動 | `thread_local` を static に |
-| Companion | — | — | 自分の OTA と Wi-Fi の画面を持つ。役割の整理が要る（まだ） |
+| Companion 0.6.0（2026-12-14） | 起動・設定・ホームへ | — | 自分の Wi-Fi の入口と OTA を外し、登録は OS（Companion PR #16）。StopWatch だけ |
 
 ## 2. 全体の形
 
@@ -183,7 +183,7 @@ python3 tools/os_install.py --board stopwatch --port /dev/ttyACM0 --mac <MAC> --
 ## 9. まだのこと
 
 - ControlDeck の目録に `elf` と OS の配信（`kind=m5os`）を足す。各アプリの CI で `*-stopwatch.elf`・`*-cores3.elf` を Release に添える。
-- Companion の ELF 化（自分の OTA・Wi-Fi の設定の画面を OS と分ける）。
+- ~~Companion の ELF 化~~（2026-12-14 済み。自分の Wi-Fi の入口・OTA を外した）。
 - SD からの読み込みを速くする（今 0.5〜0.7 秒。SD の SPI 20MHz）。
 - Wi-Fi のつなぎ直しを速くする（前回のアクセスポイント・チャンネルを覚える）。
 - 画面の文言（「ランチャー」「区画」）を OS 向けに直す。
@@ -198,7 +198,7 @@ python3 tools/os_install.py --board stopwatch --port /dev/ttyACM0 --mac <MAC> --
   3. 状態を持たないコード → 2 つ以上のアプリが使い 16KB 以下ならライブラリ、それ以外はアプリの ELF（`app` の行）。事前ビルドは -fPIC でないので、コードはソースをアプリと一緒に翻訳する。データ（フォント）は `elfapp.py` が切り出す。
   4. 16KB を超えるデータ → 素材（SD・ストリーミング。フォントは VLW）か、2 つ以上のアプリが使うなら OS の flash（ライブラリ）。
 - 内蔵 RAM を増やす足し方をしたら、ChaosHead の `bench` で速さと `internal` を確かめる。
-- Companion は自分の AP・サーバ・lwip の内部を使うので未対応（決まり 2 により、OS の登録の道に揃えて作り直す）。ChaosWatch は古い shim の写しを持つ（CoreS3 で `esp_ota_get_next_update_partition` を呼ぶ）。リポジトリの shim に揃える。
+- Companion は 0.6.0（2026-12-14）で自分の AP・サーバ・OTA を外し、OS のライブラリだけで動く（OS に足した部品なし）。ChaosWatch は 2026-12-14 に shim を正本へ揃えた。
 
 ## 11. 起動と処理の速さ
 

@@ -39,6 +39,7 @@
 1. **StopWatch と CoreS3 を同時に作る。** 1 つのソースから env で両機種を作り、機種の違いは `Board.h` の 1 か所に集める。片方で仕上げてから移さない。
 2. **ELF の約束**（作り方は `docs/os.md` 4 章）。
    - 入口は `apps/<id>/entry.cpp` の `extern "C" int app_main(int, char**)`（`setup()` と `loop()` を呼ぶ）。アプリのソースは変えずに、ネイティブと同じソースで動かす。
+   - **構築子を持つ型の静的な配列を置かない**（初めて使うときに PSRAM へ取って placement new）。コンパイラが初期化の輪を「要素の途中を指す番地」で回し、読み込む節の外を指す再配置ができて、実機の読み込みが `Can't map relative address` で止まる（2026-12-14 Companion 0.6.0 の `Buddy B[2]`）。`tools/elfapp.py` がリンクの後に `tools/elfcheck.py` で調べてビルドを止める。
    - **使えない物**: 例外・RTTI・`thread_local`（1 つのタスクだけなら `-Dthread_local=` で static に）・`std::atomic`（コアの間の印は `volatile`＋`memw`、取り合いは `portENTER_CRITICAL`）・自分の OTA（`Update`）。
    - **OS が見せるのは `os/library.txt` のライブラリだけ。** 足りない記号はビルドで止まる。置き場は `tools/libcheck.py` の推奨で決める（5 章 2）。
    - **スタック**: 既定 16KB。足りなければ `app.json` の `stack`（`push-elf --stack`）。あふれると `Stack canary` で落ちる。**アプリが作る裏のタスクも、スタックの高水位（`uxTaskGetStackHighWaterMark`）をログに出し、一番重い場面を通して残りが 4KB 以上あることを確かめてから入れる**（例 ChaosDiving の `[nbw] stack free min=`）。PSRAM に置いたスタックは溢れても落ちずに隣を壊すことがある。大きさの見当は PC の `g++ -fstack-usage` で関数ごとのフレームを見て、呼び出しの深さで足す（値で返す大きな構造体は呼ぶ側にも 1 つずつ載る。2026-12-13 ChaosDiving の隣の区を作るタスクは 20KB で残り 356B、海の区の入れ物 `Seabed` が 9KB で何段にも載っていた。40KB にして残り 15.5KB）。
