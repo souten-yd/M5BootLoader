@@ -1,36 +1,14 @@
 # アプリ・ゲームの作り方（StopWatch・CoreS3 共通）
 
-このランチャーの上で動くアプリやゲームを作る人と AI の担い手は、**作り始める前に必ずこの文書を読みます**（AGENTS.md の決まり）。読み終えれば、次の 4 つが分かるように書いてあります。
-- 両機種のアプリを同時に作る方法
-- 素材（絵・音・ステージなど）を届ける 3 つの方法
-- 作ったアプリを機器へ入れる方法
-- 守る決まり
+アプリ・ゲームのひな形と、機種の違い・素材の道・アイコンの詳細です。
 
-関係する文書:
-| 文書 | 何が書いてあるか | いつ読む |
-|---|---|---|
-| この文書 | 作り方の全体・決まり・ひな形 | 作り始める前 |
-| [rules.md](rules.md) | 機器へ書くときの決まり（書く前の確かめ・戻し方） | 実機へ書く前 |
-| [streaming.md](streaming.md) | 目録からの「その場で起動」と、素材の取り寄せの設計 | 素材の取り寄せを作るとき |
-| [design.md](design.md) | ランチャー自身の設計（区画表・起動と戻り・SD・LRU） | ランチャーを直すとき |
+> **決まりは [AGENTS.md](../AGENTS.md) だけに書く**（2026-12-14 に統合）。この文書は仕組み・手順の詳細と記録で、決まりは書かない。
 
-## 1. 必ず守る決まり
+> 機器は M5OS で動く（2026-12-12〜）。アプリのソースはこの文書のひな形で作り、入れるときは ELF にする（入口 `apps/<id>/entry.cpp` の `app_main`・`tools/build_apps.sh`・`tools/sdctl.py push-elf`。詳しくは [os.md](os.md) 4 章）。
 
-1. **StopWatch と CoreS3 の両方を、同時並行で作る。** 片方だけで仕上げてから移すことはしない。1 つのソースから env で両機種を作り、機種による違いは `Board.h` の 1 か所に集める（3 章）。
-2. **素材を届ける 3 つの方法を、最初から用意する**（4 章）。
-   - **本体**: 像（firmware.bin）に埋め込む。最低限遊べる「基本の素材」。通信も SD も無くても動く。
-   - **SD**: CoreS3 のマイクロ SD に置く。全部の素材をそろえた形。**ControlDeck から Wi-Fi で更新できる**（ランチャー 0.5.0・design.md 20 章）。
-   - **ストリーミング**: ControlDeck（LAN）から、要る分だけ HTTP で取り寄せる。SD の無い StopWatch の主な道。
+## 1. 決まり
 
-   **方針（2026-12-08 利用者の決定）: StopWatch は Wi-Fi で少しずつ読み込む形（アプリが HTTP で取る）。CoreS3 は SD カードに全データを取り込む形。** StopWatch に SD の同期は入れない。CoreS3 では、目録（ControlDeck）からアプリをインストール・アップデートするとき、そのアプリに素材の目録（`data-index`）があれば、続けて素材の全部を SD へ取り込む（確認の画面にプログラムと素材を合わせた大きさと見込みの時間を出す）。アプリの詳細の「素材を更新」は手で行う入口。起動のとき、素材の目録の rev が記録と違えば「更新してから起動／このまま起動」を出す（Wi-Fi が無い・目録が取れないときは何も出さずに起動する）。
-
-   **どの道を使うかは自動で決まる。利用者は何も設定しない。** ランチャーが起動の直前に「今の環境」（SD が読めたか・通信できる設定か）をアプリへ渡し、shim の共通の部品（`shim/launcher_assets.h`）が、SD → ストリーミング → 本体の順に試す。アプリは `launcher::assets::begin(...)` と `launcher::assets::read(...)` を呼ぶだけで、素材がどこから来たかを知らなくてよい。**どの道でも取れないときは本体（基本の素材）に落ちて、止まらずに動き続ける。**
-3. **ランチャーの shim を入れる**（`shim/` の `launcher_shim.h`・`launcher_assets.h` と、それが読む `launcher_env.h`・`launcher_chain.h`・`launcher_plan.h`・`launcher_wifi.h` を全部アプリへ写す。タッチの補正を使うなら `launcher_touch.h` も。2.2）。`setup()` の最初で `launcher::begin("<id>", 版)`、30 秒ほど動いたら `launcher::confirm()`、戻る操作は `launcher::back()`。
-4. **自分の OTA（`Update`）を持たない。** 更新はランチャー（目録・SD）が行う。
-5. **`pio run -t upload` は使わない。** 実機へ書く前に [rules.md](rules.md) を読む。
-6. **大きさ**: 像は 64KB 以上 4MB 以下（ControlDeck の目録の上限）。それより大きい素材は、本体に埋め込まず SD かストリーミングへ回す。
-7. **id**: 小文字・数字・`-`・`_` だけで、12 文字まで（台帳のキー `O_<id>` が 15 文字に収まるため）。版は `x.y.z`。
-8. Wi-Fi・ControlDeck の住所・鍵はランチャーの設定（NVS の `cdwifi`・`cdctl`）を**読むだけ**にする（shim の部品がそうしている）。アプリが書き換えたり、ログに出したりしない（4.4）。
+AGENTS.md（3 章 アプリを作るとき・7 章 取り込むとき）。
 
 ## 2. 機種の違い
 
@@ -39,12 +17,11 @@
 | SoC・PSRAM | ESP32-S3R8・**OPI** 8MB（`memory_type = qio_opi`） | ESP32-S3・**QSPI** 8MB（`memory_type = qio_qspi`） |
 | board（PlatformIO） | `esp32s3box`（専用の定義が無い。ピンは M5Unified が実行時に判定） | `m5stack-cores3` |
 | 画面 | 丸い AMOLED 466×466（M5GFX のパネルは 468×468・横に 6px ずれ）。320×240 の画面は等倍のまま中央に収まる（対角 400 < 466） | 液晶 320×240（SPI） |
-| 入力 | タッチ・2 つのキー（A 黄・B 青）。ランチャーと同じく短押し＝次・決定、長押し＝前・戻るにそろえると迷わない | タッチだけ。画面の下の帯を ボタン（前・次・決定・戻る）にする |
+| 入力 | タッチ・2 つのキー（A 黄・B 青）。ランチャーと同じく短押し＝次・決定、長押し＝前・戻るにそろえると迷わない。**2 つ同時の長押し（0.8 秒）＝設定を開く**（3.4） | タッチ。画面の下の帯を ボタン（前・次・決定・戻る）にする。**電源ボタンの短押し＝設定を開く**（3.4。長押しの電源断はそのまま） |
 | SD | 無い | マイクロ SD（SPI。**画面と同じバス**。4.3） |
 | 音 | ES8311・スピーカー（M5.Speaker）。32kHz で実績 | M5.Speaker。32kHz で実績 |
 | その他 | BMI270・振動。**IMU が画面に対して 90 度ずれて付いている**（下の 2.1。補正が要る） | BMI270（補正は要らない） |
-| 区画表（ランチャー入り） | `partitions/launcher_16MB.csv` | ランチャーが書き換える（アプリの env では `default_16MB.csv` でよい。書き込みはランチャーか rules.md の手順） |
-| アプリの領域 | 0x2E0000〜0xFF0000（約 13MB） | 0x2D0000〜0xFF0000（約 13MB） |
+| アプリの置き場（M5OS） | 本体の FAT 6.8MB | SD（主）・本体の FAT 6.9MB（副） |
 
 ### 2.1 StopWatch の IMU の向き（必ず補正する）
 
@@ -126,7 +103,7 @@ lib_deps = ${common.lib_deps}
 ```
 
 - 単体で書く env（ランチャー無し）が要るなら別に足す。ランチャー入りの env と混ぜない。
-- platform は 55.03.313 に固定する。別の版を使うなら `core_dir` を分ける（rules.md 7 章）。
+- platform は 55.03.313 に固定する。別の版を使うなら `core_dir` を分ける（AGENTS.md 6 章）。
 
 ### 3.2 Board.h（機種の違いはここだけ）
 
@@ -180,6 +157,41 @@ void loop() {
 #endif
   // 戻る操作（例: B の長押し）で M5.Speaker.stop(); launcher::back();
 }
+```
+
+### 3.4 設定の画面と、開く物理ボタン（全アプリで必ず入れる）
+
+どのアプリも設定の画面（少なくとも音と画質）を持ち、同じ物理ボタンで開けるようにする。決まりは AGENTS.md 3 章。
+
+| 機種 | 開く・閉じる操作 |
+|---|---|
+| CoreS3 | 電源ボタンの短押し（`M5.BtnPWR.wasClicked()`） |
+| StopWatch | A と B を同時に 0.8 秒押し続ける |
+
+```cpp
+#include "launcher_keys.h"   // shim/ から写す
+
+void loop() {
+  launcher::update();   // M5.update() の代わり（USB の試しの命令の仮想のボタン launcher::vkeyPress を入れる）
+  if (launcher::settingsKey()) { /* 設定の画面を開く（開いていれば閉じる）。遊びの最中なら、遊びを止めてから開き、閉じたら続きから */ }
+  // 単独のキーの操作は「離したとき」に動かし、2 つを押していた間の離しは無視する（長押しの途中で画面が動かない）
+  static bool both = false;
+  if (launcher::settingsKeysHeld()) both = true;
+  if (both) { if (!M5.BtnA.isPressed() && !M5.BtnB.isPressed()) both = false; }
+  else if (M5.BtnA.wasReleased()) { /* 次・決定 */ }
+}
+```
+
+手本は ChaosDiving の `src/main.cpp` の `settingsByKey`・`settingsToggle`（港と港から入る画面では港の上に開く。潜水の最中は潜水を止めて、その上に設定を描く＝`openDivePause`・`divePauseTick`、`src/screens_fw.h` の `v3fw::pauseBegin`・`pauseDraw`）。
+
+試しの命令で、ボタンとタップを USB から押して確かめる（ChaosDiving の例）:
+
+```
+t key ab 1000   # StopWatch: A と B を 1 秒（設定を開く）
+t key pwr       # CoreS3: 電源の短押し
+t tap 183 401   # 画面の座標をタップ
+t ui            # 今の画面 id・設定が開いているか・潜水を止めているか
+t shot          # いま送ってある面を送る → tools/shot2png.py <記録> out.png
 ```
 
 ビルドの通る最小の例は `examples/assets_demo/main.cpp`（このリポジトリで `pio run -e assets_demo_stopwatch` / `-e assets_demo_cores3`。実機には書かない）。
@@ -245,11 +257,8 @@ ControlDeck が `GET …/apps/<id>/data-index`（`CDIDX1`）と `data/<相対パ
 
 | 方法 | いつ使う | やり方 |
 |---|---|---|
-| 目録（Wi-Fi） | 配る・更新する | GitHub Release に `<id>-launcher.bin`（StopWatch）と `<id>-cores3-launcher.bin`（CoreS3）を載せる。ControlDeck の `backend/app/companion/apps.py` の `APPS` に repo と資産名を足す（ControlDeck への PR）。管理者が画面で取り込むと、機器の一覧に出る |
-| SD（CoreS3） | 目録を通さず手元で入れる・素材ごと渡す（素材は **Wi-Fi でも更新できる**: 詳細の「素材を更新」・`sdsync <id>`。ControlDeck に素材の目録 `data-index` があるアプリだけ。ランチャーが置いたファイルだけを更新・削除し、利用者が置いたものには触らない） | `tools/sdctl.py push-app --port …` で `/apps/<id>/app.bin` と `app.json`（`{"name","version","sha256"}`、任意で `description`・32×32 の `icon`・`color`。5.1）を置く。素材は `/apps/<id>/data/` へ |
-| USB で面へ直に | 開発中の差し替え | [rules.md](rules.md) 3 章の 2。書く前の確かめ（機器の MAC・`fuser`・区画表・控え）を必ずする |
-
-ランチャーは、目録や SD に新しい版があれば「アップデートあり」を出し、起動の操作で入れ替える。面が足りなければ、SD に元のあるアプリから古い順に空ける。
+| 目録（Wi-Fi） | 配る・更新する | GitHub Release に `<id>-stopwatch.elf`・`<id>-cores3.elf` を載せ、ControlDeck の目録（`backend/app/companion/apps.py` の `APPS`）に `elf` の資産名を足す。管理者が画面で取り込むと、機器の一覧に出る |
+| USB（`sdctl push-elf`） | 開発中・手元で入れる | `tools/sdctl.py --port <口> push-elf <id> <elf> --name … --version … [--stack N] [--flash]`（CoreS3 は既定で SD、StopWatch は本体の FAT）。素材は `/apps/<id>/data/` へ（CoreS3 は `sdsync <id>` で ControlDeck から取り込める） |
 
 ### 5.1 ホームのアイコン
 
@@ -270,15 +279,9 @@ ControlDeck が `GET …/apps/<id>/data-index`（`CDIDX1`）と `data/<相対パ
 - 既存のアプリ（companion・chaoshead・chaoswatch・splashbox）の絵と色の正本は [assets/app-icons/](../assets/app-icons/)（`icons.json` に `name`・`color`・`icon`。`preview.png` が両機種での見え方）。各アプリはここから SD の `app.json` と Release の `manifest.json` へ写す（ChaosHead は `assets/app-icon/` に写し、包みの道具が両方へ入れる）。
 - 画面の見本は `tools/uishot`（host で全画面を PNG にする。`cmake -S tools/uishot -B build/uishot && cmake --build build/uishot && build/uishot/uishot <出力先>`）。
 
-## 6. 仕上げの前の確かめ（PR を出す前）
+## 6. 仕上げの前の確かめ
 
-- [ ] `pio run -e cores3-launcher` と `pio run -e stopwatch-launcher` が両方とも通る。像は 4MB 以下。
-- [ ] `grep -ac "CDLAUNCHER-SHIM:1" firmware.bin` が両方の像で 1 以上。
-- [ ] 素材の 3 つの道（本体・SD・ストリーミング）をそれぞれ確かめた（`[assets]` のログの `sd=`・`net=` と `lastRoute()`）。**どの道も無い状態**（SD 無し・Wi-Fi 無し）でも起動して遊べる。
-- [ ] 両機種の実機で、起動 → 遊ぶ → 戻る（`launcher::back()` とリセット）→ ランチャーの `slots` に版が出る、まで確かめた（rules.md 5 章）。
-- [ ] 傾きを使うなら、StopWatch で IMU の向きを補正した（2.1）。12 時を上・3 時を上で値を確かめた。
-- [ ] 鍵・Wi-Fi のパスワードがコード・ログ・コミットに無い。
-- [ ] README に、両機種の操作の割り当てと、素材の置き方を書いた。
+AGENTS.md の 7 章（取り込むとき）で確かめる。
 
 ## 7. 参考のアプリ
 

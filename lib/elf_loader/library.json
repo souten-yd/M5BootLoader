@@ -1,0 +1,22 @@
+{
+  "name": "elf_loader",
+  "version": "2.1.0",
+  "description": "Espressif elf_loader 2.1.0 (esp-iot-solution 11ba526) の写し。Arduino（pioarduino）で使うため Kconfig を build の旗に置き換えた。記号の表は M5OS 側（os/exports.*）が持つ。",
+  "license": "Apache-2.0",
+  "frameworks": "arduino",
+  "platforms": "espressif32",
+  "build": {
+    "srcFilter": ["+<*.c>", "+<arch/esp_elf_xtensa.c>"],
+    "flags": [
+      "-Iinclude",
+      "-DCONFIG_ELF_LOADER=1",
+      "-DCONFIG_ELF_LOADER_BUS_ADDRESS_MIRROR=1",
+      "-DCONFIG_ELF_LOADER_LOAD_PSRAM=1",
+      "-DCONFIG_ELF_LOADER_CACHE_OFFSET=1",
+      "-DCONFIG_ELF_LOADER_NUMBER_SYMBOLS=8",
+      "-DELF_LOADER_VER_MAJOR=2",
+      "-DELF_LOADER_VER_MINOR=1",
+      "-DELF_LOADER_VER_PATCH=0"
+    ]
+  }
+}

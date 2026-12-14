@@ -1,6 +1,6 @@
 # M5BootLoader
 
-> **このランチャーで動くアプリ・ゲームを作るときは、まず [docs/app-guide.md](docs/app-guide.md) を読んでください**（両機種を同時に作る・素材の 3 つの道・入れ方・決まり）。決まりの一覧は [AGENTS.md](AGENTS.md)。
+> **このランチャーで動くアプリ・ゲームを作るときは、まず [docs/app-guide.md](docs/app-guide.md) を読んでください**（両機種を同時に作る・素材の 3 つの道・入れ方・決まり）。**決まりは [AGENTS.md](AGENTS.md) だけに書いてある。** 2026-12-12 から機器は M5OS（[docs/os.md](docs/os.md)）で動く。
 
 M5Stack 用の小さなランチャー（最小の BIOS）。フラッシュの factory 区画に常駐し、ota 区画に入れた複数のアプリを一覧から選んで起動・入れ替え・削除できます。アプリがリセットされるとランチャーへ戻ります（「1 回きりの起動」）。
 
@@ -20,7 +20,7 @@ M5Stack 用の小さなランチャー（最小の BIOS）。フラッシュの 
 - アプリの区画を中身の大きさに合わせて持つ（区画表をランチャーが書き換える）
 - アプリ側は `shim/launcher_shim.h` を入れ、`setup()` の最初で `launcher::begin("<id>", VERSION)` を呼ぶだけ。リセットでランチャーへ戻れる
 
-設計の詳細は [docs/design.md](docs/design.md)。**入れる・書く・直すときの決まりは [docs/rules.md](docs/rules.md)**（書く前の確かめ・アプリ側の shim・困ったときの戻し方）。
+設計の詳細は [docs/design.md](docs/design.md)。**入れる・書く・直すときの決まりは [AGENTS.md](AGENTS.md)**。
 
 ## 入れ方（概要）
 

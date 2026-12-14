@@ -16,6 +16,7 @@
 #include <SPI.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
+#include <Preferences.h>
 #include <string.h>
 #include "launcher_chain.h"
 #include "launcher_env.h"
@@ -31,6 +32,9 @@ struct Builtin {
   uint32_t size;
 };
 
+// 裏のタスクで Wi-Fi から大きな物を取るとき、受け取りの合間に譲るタスク（setYieldTask で決める。そのタスクの読みだけ 4KB ごとに 1 tick 休む＝同じコアの loop を止めない）
+inline TaskHandle_t &yieldTask() { static TaskHandle_t t = nullptr; return t; }
+inline void setYieldTask(TaskHandle_t t) { yieldTask() = t; }
 namespace detail {
 
 inline String norm(const char *path) {   // 先頭の / を除く
@@ -54,20 +58,33 @@ struct SdSource : Source, Sink {
     if (!safe(p)) return false;
     quiesce();
     if (!mounted()) return false;
-    File f = SD.open((root + p).c_str());
-    if (!f || f.isDirectory()) return false;
-    n = (uint32_t)f.size();
-    f.close();
+    File *f = openCached(root + p);
+    if (!f) return false;
+    n = (uint32_t)f->size();
     return true;
   }
+  // 開いたファイルを 1 つ持ち続ける（2026-12-12）。音楽のように同じファイルを少しずつ読むとき、毎回の open（フォルダをたどる）をやめる
+  File cf;
+  String cpath;
+  File *openCached(const String &full) {
+    if (cf && cpath == full) return &cf;
+    if (cf) cf.close();
+    cpath = "";
+    cf = SD.open(full.c_str());
+    if (!cf || cf.isDirectory()) { if (cf) cf.close(); return nullptr; }
+    cpath = full;
+    return &cf;
+  }
+  void dropCached() { if (cf) cf.close(); cpath = ""; }
   bool read(const char *path, uint32_t off, void *out, size_t n) override {
     String p = norm(path);
     if (!safe(p)) return false;
     quiesce();
     if (!mounted()) return false;
-    File f = SD.open((root + p).c_str());
-    if (!f || f.isDirectory()) return false;
-    bool ok = (uint32_t)f.size() >= off + n && f.seek(off);
+    File *fp = openCached(root + p);
+    if (!fp) return false;
+    File &f = *fp;
+    bool ok = (uint32_t)f.size() >= off + n && (f.position() == off || f.seek(off));
     if (ok) {
       size_t done = 0;
       while (done < n) {
@@ -77,7 +94,7 @@ struct SdSource : Source, Sink {
       }
       ok = done == n;
     }
-    f.close();
+    if (!ok) dropCached();   // 読めなかったら次は開き直す
     return ok;
   }
   // HTTP で取った全体を残す（一時名へ書いて改名。途中で切れた欠けファイルを正しいものと誤らない）
@@ -86,6 +103,7 @@ struct SdSource : Source, Sink {
     if (!safe(p)) return false;
     quiesce();
     if (!mounted()) return false;
+    dropCached();   // 書き換える前に、持っているファイルを閉じる
     String full = root + p, tmp = full + ".part";
     for (int i = 1; i < (int)full.length(); i++)   // 途中のフォルダを作る
       if (full[i] == '/') SD.mkdir(full.substring(0, i).c_str());
@@ -111,6 +129,23 @@ struct HttpSource : Source {
     if (WiFi.status() == WL_CONNECTED) return true;
     if (failUntil && (int32_t)(millis() - failUntil) < 0) return false;
     WiFi.mode(WIFI_STA);
+    // 近道（2026-12-13）: 前につながった接続先のチャンネルと BSSID（NVS cdwfast。shim が書く）へ直接つなぐ。全チャンネルを探さない（StopWatch で 7.2 秒かかっていた）。
+    // 4 秒でつながらなければ（親機のチャンネルが変わったなど）、下のふつうの探し方へ。
+    // 近道はプライマリだけ（予備で入った記録で近道すると「両方見えるならプライマリ」の規則を飛ばす）・起動後の最初の 1 回だけ（圏外で読むたびに 4 秒を足さない）。
+    // 失敗したら記録を消す（2026-12-13 レビュー）
+    static bool fastTried = false;
+    if (!fastTried) { fastTried = true; Preferences fp;String fs;uint8_t fb[6]={};uint8_t fch=0;
+     if (fp.begin("cdwfast", true)) { fs = fp.getString("ssid", ""); fch = fp.getUChar("ch", 0); if (fp.getBytes("bssid", fb, 6) != 6) fch = 0; fp.end(); }
+     if (fch && fs.length() && fs == ssid) {
+       WiFi.setScanMethod(WIFI_FAST_SCAN);
+       WiFi.begin(ssid.c_str(), pass.c_str(), fch, fb);
+       uint32_t t0 = millis();
+       while (WiFi.status() != WL_CONNECTED && millis() - t0 < 4000) delay(20);
+       if (WiFi.status() == WL_CONNECTED) { Serial.printf("[shim] wifi: fast %lums\n", (unsigned long)(millis() - t0)); failUntil = 0; return true; }
+       Serial.println("[shim] wifi: fast failed");
+       if (fp.begin("cdwfast", false)) { fp.clear(); fp.end(); }
+       WiFi.disconnect(false, false); delay(100);
+     }}
     WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
     WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
     // 予備があるときだけスキャンして順を決める（shim/launcher_wifi.h。ランチャーの ctl::wifiConnect と同じ規則）。アプリは止まっているので 1 回ずつ 10 秒
@@ -128,7 +163,11 @@ struct HttpSource : Source {
       return WiFi.status() == WL_CONNECTED;
     });
     if (used >= 0) Serial.printf("[shim] wifi: %s\n", used == launcher::wifi::Secondary ? "secondary" : "primary");
-    if (WiFi.status() == WL_CONNECTED) { failUntil = 0; return true; }
+    if (WiFi.status() == WL_CONNECTED) {
+      failUntil = 0;
+      if (WiFi.SSID() == ssid) {Preferences fp; if (fp.begin("cdwfast", false)) { const uint8_t *b = WiFi.BSSID(); fp.putString("ssid", WiFi.SSID()); fp.putUChar("ch", uint8_t(WiFi.channel())); if (b) fp.putBytes("bssid", b, 6); fp.end(); }}   // 次の近道のために覚える（パスワードは書かない）
+      return true;
+    }
     failUntil = millis() + 30000;
     return false;
   }
@@ -170,10 +209,13 @@ struct HttpSource : Source {
         }
         size_t done = 0;
         if (!skip) {
+          const bool yld = yieldTask() && xTaskGetCurrentTaskHandle() == yieldTask();
           while (done < n && millis() - t0 < 15000) {
-            int r = st->readBytes(out + done, n - done);
+            const size_t want = yld ? std::min<size_t>(n - done, 4096) : n - done;
+            int r = st->readBytes(out + done, want);
             if (r <= 0) break;
             done += r;
+            if (yld) vTaskDelay(1);
           }
         }
         ok = !skip && done == n;
@@ -269,6 +311,15 @@ inline void begin(const char *id, const Builtin *table = nullptr, size_t n = 0, 
 
 inline bool size(const char *path, uint32_t &n) { auto &s = detail::st(); return s.began && s.chain.size(path, n); }
 inline bool read(const char *path, uint32_t off, void *out, size_t n) { auto &s = detail::st(); return s.began && s.chain.read(path, off, out, n); }
+// アプリの裏のタスク（loop と別のタスク）から read してよいか。SD の道か、取った物を SD へ書き戻す（sink）ときは false。
+// CoreS3 の SD は画面と同じ SPI で、読む前に画面の送りを終える（quiesce → M5.Display.endWrite）。裏のタスクがこれを呼ぶと、
+// loop が持っている SPI の錠を別のタスクが返して FreeRTOS の assert で落ちた（2026-12-13 ChaosDiving 0.9.21〜0.9.22）。false のときは loop で読む
+inline bool backgroundSafe() {
+  auto &s = detail::st();
+  if (!s.began || s.chain.sink) return false;
+  for (int i = 0; i < s.chain.plan.n; i++) if (s.chain.plan.r[i] == Route::Sd) return false;
+  return true;
+}
 // 最後に成功した道（診断・画面の表示用）。0=SD 1=ストリーミング 2=本体、取れていなければ -1
 inline int lastRoute() { auto &s = detail::st(); return s.chain.hasLast ? (int)s.chain.last : -1; }
 

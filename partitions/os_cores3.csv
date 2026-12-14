@@ -1,0 +1,9 @@
+# M5OS の CoreS3 の区画表（docs/os.md）。ランチャーの表（launcher_cores3.csv）を置き換える。
+# nvs・otadata・coredump はランチャーの表と同じ位置・大きさ。OS は A/B の 2 面。ffat は SD が無いときの置き場（主は SD の /apps）。
+# Name,    Type, SubType, Offset,   Size
+nvs,       data, nvs,     0x9000,   0x5000
+otadata,   data, ota,     0xe000,   0x2000
+ota_0,     app,  ota_0,   0x10000,  0x480000
+ota_1,     app,  ota_1,   0x490000, 0x480000
+ffat,      data, fat,     0x910000, 0x6E0000
+coredump,  data, coredump,0xFF0000, 0x10000

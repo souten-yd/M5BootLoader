@@ -17,6 +17,9 @@ struct App {
   size_t size = 0;
   std::vector<uint16_t> icon;   // 目録の "icon"（任意）。32×32 の RGB565（リトルエンディアン）を base64 にしたもの。SD の app.json と同じ形
   std::string color;            // 目録の "color"（任意）。"#RRGGBB"
+  // M5OS の ELF（任意。docs/os.md）: "elf":{"url","sha256","size"}。url は絶対（GitHub の Release など）か /api/v1 からの相対
+  String elfUrl, elfSha256;
+  size_t elfSize = 0;
 };
 
 bool wifiConnect(const Cfg &c, uint32_t timeoutMs);   // つないで待つ（STA）
@@ -35,6 +38,8 @@ bool fetchTime(const Cfg &c, uint32_t &now, int &tzMin, String &error);
 bool postDiag(const Cfg &c, const String &json);
 // アプリの bin の住所（目録の url は /api/v1 からの相対・絶対のどちらも受ける）。?board=<機種> を付ける
 String binUrl(const Cfg &c, const App &a);
+// M5OS の ELF の住所（絶対ならそのまま。相対は /api/v1 から）
+String elfUrl(const Cfg &c, const App &a);
 // ランチャー自身の配信（自己更新・design.md 19 章）。GET /companion/device/launcher?board=<機種>
 //   → {"version","size","sha256","url","board"?}。無ければ 404（返り値 0）。ある 1・失敗 -1
 struct LauncherOffer {
@@ -55,6 +60,35 @@ struct GetResult {
   String err;
 };
 GetResult dataGet(const Cfg &c, const String &apiPath, const String &ifNoneMatch, Sink sink, void *user, uint32_t timeoutMs = 15000);
+// 絶対の住所から取る（転送に従う）。鍵は住所が ControlDeck のときだけ付ける（GitHub などへは送らない）
+GetResult urlGet(const Cfg &c, const String &url, Sink sink, void *user, uint32_t timeoutMs = 15000);
+#if defined(M5OS)
+// セーブの同期（docs/savesync.md 3 章）。口は /companion/device/saves。束は本文（application/octet-stream・64KB まで）
+struct SaveInfo {
+  String app, sha256;   // sha256 は 64 字
+  uint32_t rev = 0;
+  uint32_t size = 0;
+};
+// 持ち主のセーブの一覧。返り値は件数、失敗は -1（error に理由）。ControlDeck が古くて口が無いとき（404）は -2
+int saveList(const Cfg &c, std::vector<SaveInfo> &out, String &error);
+struct SaveGetRes {
+  int code = -1;       // HTTP の状態（通信できなければ -1）。404 は ControlDeck にセーブが無い
+  uint32_t rev = 0;    // X-Save-Rev
+  String sha256;       // X-Sha256
+  size_t n = 0;        // 受け取った大きさ
+  String err;
+};
+// 最新の束を buf（cap バイト）へ取る。cap を超えれば失敗（err）。buf は呼び出し側（PSRAM）
+SaveGetRes saveGet(const Cfg &c, const String &app, uint8_t *buf, size_t cap);
+struct SavePutRes {
+  int code = -1;       // 200・409（rev・sha256 は今の最新）・通信できなければ -1
+  uint32_t rev = 0;
+  String sha256;
+  String err;
+};
+// 束を送る。force なら base_rev を問わず最新にする。sha256 は束の 64 字
+SavePutRes savePut(const Cfg &c, const String &app, const uint8_t *buf, size_t n, uint32_t baseRev, bool force, const String &sha256);
+#endif
 // "0.4.5" 同士の比較（a が新しければ正）
 int cmpVer(const String &a, const String &b);
 }  // namespace ctl

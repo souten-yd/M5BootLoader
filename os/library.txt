@@ -1,0 +1,264 @@
+# M5OS のライブラリ（アプリに公開する範囲）
+#
+# OS は、ここに書いた部品だけをアプリに公開する。書いていない部品は、OS が自分で使っていてもアプリからは呼べない。
+# 足す・外すの決まりは docs/os.md 10 章。足りない記号が出たら、まず tools/libcheck.py で判断の材料を見る。
+#
+# 書き方（上から順に当てはめ、最後に当たった行が勝つ）:
+#   + <部品の名前の glob>   理由     … ライブラリに入れる（全部の大域の記号を公開）
+#   - <部品の名前の glob>   理由     … 入れない
+#   app <部品の名前の glob> 理由     … ライブラリには入れないが、要るアプリが自分の ELF に持ってよい（状態も割り込みも持たない部品だけ）。
+#                                      データの部品（フォント）は elfapp.py が事前ビルドから切り出す。コードの部品はソースをアプリと一緒に翻訳する
+#                                      （事前ビルドは -fPIC でなく、共有の ELF に入れられない）
+#   sym <記号>                       … 記号を 1 つずつ公開する
+#   font <フォントの名前>            … M5GFX のフォント（lgfx::v1::fonts::<名前>）を公開する
+# 部品の名前:
+#   ライブラリの部品 … M5GFX/lgfx/v1/LGFXBase.cpp.o（.pio/build/<env>/lib???/ の下の道）
+#   書庫の部品       … libFrameworkArduino.a:WString.cpp.o・libfreertos.a:tasks.c.obj・libm.a:*・libgcc.a:*
+
+## 画面・入力・音（M5Unified と M5GFX の本体）
++ M5Unified/**                                  機器の API（M5.Display・M5.Touch・M5.Speaker・M5.Imu など）。全アプリ
++ M5GFX/M5GFX.cpp.o                             画面。全アプリ
++ M5GFX/lgfx/v1/*.o                             描画の本体（LGFXBase・スプライト・フォントの描き方）。全アプリ
++ M5GFX/lgfx/v1/misc/**                         色の変換など。描画の本体が使う
++ M5GFX/lgfx/utility/lgfx_tjpgd.c.o             drawJpg（素材の絵を読む）。状態を持たない
++ M5GFX/lgfx/utility/lgfx_pngle.c.o             drawPng
++ M5GFX/lgfx/utility/lgfx_miniz.c.o             PNG の展開
++ M5GFX/lgfx/utility/lgfx_qoi.c.o               drawQoi
+app M5GFX/lgfx/utility/lgfx_qrcode.c.o          QR コード。使うアプリが持つ
+app M5GFX/lgfx/Fonts/**                         公開しないフォントのデータ（大きさ 28・32・明朝・efont など）。使うアプリが持つか、素材（VLW）にする
+
+## Arduino の core（使う物だけ。割り込みや内蔵 RAM を持つ周辺の部品は外す）
+- libFrameworkArduino.a:*
++ libFrameworkArduino.a:WString.cpp.o           文字列
++ libFrameworkArduino.a:Print.cpp.o             Serial.print
++ libFrameworkArduino.a:Stream.cpp.o
++ libFrameworkArduino.a:StreamString.cpp.o
++ libFrameworkArduino.a:HWCDC.cpp.o             Serial（USB の CDC）
++ libFrameworkArduino.a:esp32-hal-misc.c.o      millis・delay・micros
++ libFrameworkArduino.a:esp32-hal-cpu.c.o       CPU の周波数
++ libFrameworkArduino.a:esp32-hal-psram.c.o     ps_malloc
++ libFrameworkArduino.a:esp32-hal-gpio.c.o      pinMode・digitalWrite
++ libFrameworkArduino.a:esp32-hal-i2c*.c.o      Wire の下
++ libFrameworkArduino.a:esp32-hal-spi.c.o       SPI の下
++ libFrameworkArduino.a:esp32-hal-periman.c.o   ピンの管理
++ libFrameworkArduino.a:Esp.cpp.o               ESP.getFreeHeap など
++ libFrameworkArduino.a:WMath.cpp.o             random・map
++ libFrameworkArduino.a:IPAddress.cpp.o
++ libFrameworkArduino.a:MacAddress.cpp.o
++ libFrameworkArduino.a:stdlib_noniso.c.o       itoa など
++ libFrameworkArduino.a:base64.cpp.o
++ libFrameworkArduino.a:cbuf.cpp.o
+app libFrameworkArduino.a:cdecode.c.o           base64 の展開（ソース: framework-arduinoespressif32/cores/esp32/libb64/）
+app libFrameworkArduino.a:cencode.c.o
+app libFrameworkArduino.a:*Builder.cpp.o        MD5・SHA・HEX の計算（状態を持たない。ソース: cores/esp32/）
+
+## 通信・保存
++ WiFi/WiFi.cpp.o                               Wi-Fi（STA だけ。AP・WiFiMulti は外す）
++ WiFi/WiFiGeneric.cpp.o
++ WiFi/WiFiSTA.cpp.o
++ WiFi/STA.cpp.o
++ WiFi/WiFiScan.cpp.o
++ Network/NetworkClient.cpp.o
++ Network/NetworkInterface.cpp.o
++ Network/NetworkManager.cpp.o
++ Network/NetworkEvents.cpp.o
++ NetworkClientSecure/**                        HTTPS
++ HTTPClient/**                                 素材のストリーミング
++ FS/**                                         ファイル
++ SD/SD.cpp.o                                   SD（CoreS3）
++ FFat/**                                       本体の FAT
++ SPI/**
++ Wire/**
++ Preferences/**                                セーブ（NVS）。全アプリ
+
+## ESP-IDF（FreeRTOS と heap と時間だけ）
++ libfreertos.a:tasks.c.obj                     タスク
++ libfreertos.a:queue.c.obj                     キュー・セマフォ・ミューテックス
++ libfreertos.a:list.c.obj
++ libfreertos.a:idf_additions.c.obj             xTaskCreatePinnedToCore など
++ libfreertos.a:port*.obj
++ libheap.a:heap_caps*.obj                      heap_caps_malloc（内蔵・PSRAM の取り分け）
++ libesp_timer.a:esp_timer_impl_*.obj           esp_timer_get_time
+
+## C・C++・数学
++ libm.a:*                                      数学
++ libgcc.a:*                                    算術の補助（コンパイラが勝手に呼ぶ）
+sym atof
+sym atoi
+sym atol
+sym strtod
+sym strtof
+sym strtol
+sym strtoul
+sym strtoll
+sym strtoull
+sym atexit
+sym qsort
+sym bsearch
+sym abs
+sym labs
+sym div
+sym rand
+sym srand
+sym random
+sym srandom
+sym snprintf
+sym vsnprintf
+sym sprintf
+sym sscanf
+sym printf
+sym puts
+sym putchar
+sym strcasecmp
+sym strncasecmp
+sym strstr
+sym strchr
+sym strrchr
+sym strdup
+sym strndup
+sym strtok
+sym strtok_r
+sym memmem
+sym memchr
+sym memcmp
+sym memmove
+sym memcpy
+sym memset
+sym strlen
+sym strnlen
+sym strcmp
+sym strncmp
+sym strcpy
+sym strncpy
+sym strcat
+sym strncat
+sym strspn
+sym strcspn
+sym strpbrk
+sym toupper
+sym tolower
+sym isalpha
+sym isdigit
+sym isspace
+sym isxdigit
+sym time
+sym gmtime_r
+sym localtime_r
+sym mktime
+sym strftime
+sym gettimeofday
+sym malloc
+sym calloc
+sym realloc
+sym free
+sym fopen
+sym fclose
+sym fread
+sym fwrite
+sym fseek
+sym ftell
+sym fflush
+sym fprintf
+sym fputs
+sym fgets
+sym remove
+sym rename
+sym opendir
+sym readdir
+sym closedir
+sym stat
+sym mkdir
+sym unlink
+sym __atomic_exchange_1
+# C++ の実行時（std::map・new/delete・静的な初期化の守り）
+sym _ZSt18_Rb_tree_decrementPKSt18_Rb_tree_node_base
+sym _ZSt18_Rb_tree_decrementPSt18_Rb_tree_node_base
+sym _ZSt18_Rb_tree_incrementPKSt18_Rb_tree_node_base
+sym _ZSt18_Rb_tree_incrementPSt18_Rb_tree_node_base
+sym _ZSt20_Rb_tree_black_countPKSt18_Rb_tree_node_baseS1_
+sym _ZSt20_Rb_tree_rotate_leftPSt18_Rb_tree_node_baseRS0_
+sym _ZSt21_Rb_tree_rotate_rightPSt18_Rb_tree_node_baseRS0_
+sym _ZSt28_Rb_tree_rebalance_for_erasePSt18_Rb_tree_node_baseRS_
+sym _ZSt29_Rb_tree_insert_and_rebalancebPSt18_Rb_tree_node_baseS0_RS_
+sym _Znwj
+sym _Znaj
+sym _ZdlPv
+sym _ZdaPv
+sym _ZdlPvj
+sym _ZdaPvj
+sym _ZnwjRKSt9nothrow_t
+sym _ZnajRKSt9nothrow_t
+sym __cxa_thread_atexit
+sym __cxa_guard_acquire
+sym __cxa_guard_release
+sym __cxa_guard_abort
+sym __cxa_pure_virtual
+sym _ZSt17__throw_bad_allocv
+sym _ZSt20__throw_length_errorPKc
+sym _ZSt24__throw_out_of_range_fmtPKcz
+sym _ZSt19__throw_logic_errorPKc
+sym _ZSt20__throw_out_of_rangePKc
+sym _ZSt25__throw_bad_function_callv
+# 機器の基本（OS が既に持つので費用 0。2026-12-12 に 5 アプリ以上が要った物）
+sym GPIO
+sym esp_restart
+sym esp_random
+sym esp_reset_reason
+sym esp_ptr_external_ram
+sym settimeofday
+sym log_printf
+sym __atomic_fetch_add_4
+sym __atomic_fetch_sub_4
+sym __atomic_exchange_4
+sym __atomic_compare_exchange_4
+# SHA-256（素材の検査）
+sym mbedtls_sha256_init
+sym mbedtls_sha256_free
+sym mbedtls_sha256_starts
+sym mbedtls_sha256_update
+sym mbedtls_sha256_finish
+# 区画（読むのは自由。書く・消すは OS が止める＝os/elfsym.cpp の kOverrides）
+sym esp_partition_find
+sym esp_partition_find_first
+sym esp_partition_get
+sym esp_partition_next
+sym esp_partition_iterator_release
+sym esp_partition_read
+sym esp_partition_read_raw
+sym esp_partition_mmap
+sym esp_partition_munmap
+sym esp_partition_erase_range
+sym esp_partition_write
+sym esp_partition_write_raw
+sym esp_ota_set_boot_partition
+sym esp_ota_begin
+# OS の情報（アプリの版・コアダンプ）
+sym esp_ota_get_partition_description
+sym esp_ota_get_running_partition
+sym esp_ota_get_app_description
+sym esp_ota_get_next_update_partition
+sym esp_ota_get_state_partition
+sym esp_ota_get_boot_partition
+sym esp_ota_mark_app_valid_cancel_rollback
+sym esp_core_dump_get_summary
+sym esp_core_dump_image_erase
+sym esp_core_dump_image_get
+sym http_method_str
+
+## フォント（OS の画面が使う物は公開しても大きさが増えない）
+font lgfxJapanGothic_12
+font lgfxJapanGothic_16
+font lgfxJapanGothic_20
+font lgfxJapanGothic_24
+font lgfxJapanGothicP_16
+font lgfxJapanGothicP_20
+font lgfxJapanGothicP_24
+font lgfxJapanGothicP_28
+font Font0
+font DejaVu9
+font DejaVu12
+font DejaVu18
+font DejaVu24
+font DejaVu40
+font DejaVu56
+font DejaVu72

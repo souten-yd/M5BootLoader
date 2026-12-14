@@ -6,6 +6,7 @@
 //   <id>.del   消すファイルの一覧（前回の記録にあって新しい目録に無いもの）
 // 全部を RAM に持たない（目録は 1 行ずつ読んで SD へ書く・突き合わせも 1 行ずつ）。画面は触らない（進み具合は Cb で呼び出し側へ）。
 #pragma once
+#include "psbuf.h"
 #include <Arduino.h>
 #include <FS.h>
 #include <SD.h>
@@ -78,7 +79,7 @@ struct LineWriter {
   bool open(const std::string &path, bool append = false) {
     sdlock::Guard g;
     if (!sdstore::begin()) { Serial.printf("[sync] writer: sd begin failed %s\n", path.c_str()); return false; }
-    sdfile::mkdirs(path);
+    sdfile::mkdirs(SD, path);
     if (!append) SD.remove(path.c_str());
     f = SD.open(path.c_str(), append ? FILE_APPEND : FILE_WRITE);
     ok = (bool)f;
@@ -198,12 +199,12 @@ inline bool sdSame(const std::string &abs, const Row &row, Ticker &tk) {
   if (!f) return false;
   if (f.isDirectory() || (uint32_t)f.size() != row.size) { sdlock::Guard g; f.close(); return false; }
   uint32_t c = ~0u;
-  static uint8_t b[4096];
+  PSBUF(b, 4096);
   uint32_t left = row.size;
   bool bad = false;
   while (left) {
     int n;
-    { sdlock::Guard g; n = f.read(b, left < sizeof(b) ? left : sizeof(b)); }
+    { sdlock::Guard g; n = f.read(b, left < b_n ? left : b_n); }
     if (n <= 0) { bad = true; break; }
     c = xfer::crcUpdate(c, b, n);
     left -= n;
@@ -407,7 +408,7 @@ inline Fetch fetchOne(const Cfg &cfg, const String &id, const std::string &root,
   {
     sdlock::Guard g;
     if (!sdstore::begin()) return Fetch::SdError;
-    sdfile::mkdirs(abs);
+    sdfile::mkdirs(SD, abs);
     SD.remove(part.c_str());
     s.f = SD.open(part.c_str(), FILE_WRITE);
     if (!s.f) return Fetch::SdError;

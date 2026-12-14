@@ -20,6 +20,8 @@ namespace sdstore {
 
 constexpr int kSck = 36, kMiso = 35, kMosi = 37, kCs = 4;
 constexpr uint32_t kHz = 20000000;
+constexpr uint32_t kHzFast = 40000000;   // M5OS がアプリを読むとき（画面の初期化の前）だけ。開けなければ 20MHz に戻す
+inline bool g_fast = false;
 inline bool g_open = false;
 
 // SD の SPI は 1 度だけ開いて、閉じない（M5Stack 公式の CoreS3 の SD の例と同じ形: SPI.begin → SD.begin、画面はそのまま使える）。
@@ -29,6 +31,11 @@ inline bool g_tried = false;
 inline bool begin() {
   if (g_open) return true;
   if (!g_tried) { SPI.begin(kSck, kMiso, kMosi, kCs); g_tried = true; }
+  if (g_fast) {
+    g_open = SD.begin(kCs, SPI, kHzFast) && SD.cardType() != CARD_NONE;
+    if (g_open) return true;
+    SD.end();
+  }
   g_open = SD.begin(kCs, SPI, kHz) && SD.cardType() != CARD_NONE;
   return g_open;
 }

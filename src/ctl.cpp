@@ -110,6 +110,10 @@ int fetchApps(const Cfg &c, std::vector<App> &out, String &error, CatalogInfo *i
     a.sha256 = String((const char *)(o["sha256"] | ""));
     a.url = String((const char *)(o["url"] | ""));
     a.minLauncher = String((const char *)(o["min_launcher"] | ""));
+    a.elfUrl = String((const char *)(o["elf"]["url"] | ""));
+    a.elfSha256 = String((const char *)(o["elf"]["sha256"] | ""));
+    a.elfSha256.toLowerCase();
+    a.elfSize = o["elf"]["size"] | 0;
     a.size = o["size"] | 0;
     a.icon = sdcat::decodeIcon(o["icon"] | "");   // 任意。形が違えば空（色と頭文字のアイコンになる）
     a.color = o["color"] | "";
@@ -169,12 +173,21 @@ String resolveUrl(const Cfg &c, const String &u, const String &fallbackPath) {
 }  // namespace
 
 String binUrl(const Cfg &c, const App &a) { return resolveUrl(c, a.url, "/apps/" + a.id + "/bin"); }
+String elfUrl(const Cfg &c, const App &a) {
+  if (a.elfUrl.startsWith("http://") || a.elfUrl.startsWith("https://")) return a.elfUrl;   // GitHub の Release などはそのまま
+  return resolveUrl(c, a.elfUrl, "/apps/" + a.id + "/elf");
+}
 String launcherBinUrl(const Cfg &c, const LauncherOffer &o) { return resolveUrl(c, o.url, "/launcher/firmware"); }
 
 int fetchLauncher(const Cfg &c, LauncherOffer &out, String &error) {
   out = LauncherOffer();
   HTTPClient http;
-  if (!beginHttp(http, withBoard(api(c, "/launcher")))) {
+#if defined(M5OS)
+  const String lurl = withBoard(api(c, "/launcher")) + "&kind=m5os";   // M5OS の像（ランチャーの像とは別。届いた像の印でも確かめる）
+#else
+  const String lurl = withBoard(api(c, "/launcher"));
+#endif
+  if (!beginHttp(http, lurl)) {
     error = "アドレスが正しくありません";
     return -1;
   }
@@ -257,6 +270,132 @@ GetResult dataGet(const Cfg &c, const String &apiPath, const String &ifNoneMatch
   http.end();
   return r;
 }
+
+GetResult urlGet(const Cfg &c, const String &url, Sink sink, void *user, uint32_t timeoutMs) {
+  GetResult r;
+  HTTPClient http;
+  if (!beginHttp(http, url)) { r.err = "アドレスが正しくありません"; return r; }
+  http.setTimeout(timeoutMs);
+  http.setReuse(false);
+  http.setFollowRedirects(HTTPC_FORCE_FOLLOW_REDIRECTS);   // GitHub の Release は別の住所へ転送する
+  if (c.url.length() && url.startsWith(c.url)) authorize(http, c);   // 鍵は ControlDeck へだけ送る
+  else http.addHeader("User-Agent", String("ControlDeckLauncher/") + LAUNCHER_VERSION);
+  int code = http.GET();
+  r.code = code;
+  if (code != 200) {
+    r.err = code > 0 ? String("エラー ") + code : String("通信できません（") + HTTPClient::errorToString(code) + "）";
+    http.end();
+    return r;
+  }
+  SinkStream ss(sink, user);
+  int n = http.writeToStream(&ss);
+  r.stopped = ss.stopped;
+  r.complete = n >= 0 && !ss.stopped;
+  if (n < 0 && !ss.stopped) r.err = String("受信が途中で切れました（") + n + "）";
+  http.end();
+  return r;
+}
+
+#if defined(M5OS)
+int saveList(const Cfg &c, std::vector<SaveInfo> &out, String &error) {
+  out.clear();
+  HTTPClient http;
+  if (!beginHttp(http, api(c, "/saves"))) { error = "アドレスが正しくありません"; return -1; }
+  http.setTimeout(10000);
+  authorize(http, c);
+  int code = http.GET();
+  String resp = code > 0 ? http.getString() : String();
+  http.end();
+  if (code == 404) return -2;
+  if (code != 200) { error = detailOf(resp, code); return -1; }
+  JsonDocument doc;
+  if (deserializeJson(doc, resp) || !doc["saves"].is<JsonArray>()) { error = "セーブの一覧を読み取れません"; return -1; }
+  for (JsonObject o : doc["saves"].as<JsonArray>()) {
+    SaveInfo s;
+    s.app = String((const char *)(o["app"] | ""));
+    s.sha256 = String((const char *)(o["sha256"] | ""));
+    s.sha256.toLowerCase();
+    s.rev = o["rev"] | 0;
+    s.size = o["size"] | 0;
+    if (s.app.isEmpty()) continue;
+    out.push_back(s);
+    if (out.size() >= 64) break;
+  }
+  return (int)out.size();
+}
+
+namespace {
+struct BufSink {
+  uint8_t *buf;
+  size_t cap, n;
+  bool over;
+};
+bool bufSink(const uint8_t *d, size_t n, void *u) {
+  BufSink *b = (BufSink *)u;
+  if (b->n + n > b->cap) { b->over = true; return false; }
+  memcpy(b->buf + b->n, d, n);
+  b->n += n;
+  return true;
+}
+}  // namespace
+
+SaveGetRes saveGet(const Cfg &c, const String &app, uint8_t *buf, size_t cap) {
+  SaveGetRes r;
+  HTTPClient http;
+  if (!beginHttp(http, api(c, "/saves/" + app + "/data"))) { r.err = "アドレスが正しくありません"; return r; }
+  http.setTimeout(15000);
+  http.setReuse(false);
+  authorize(http, c);
+  const char *hdrs[] = {"X-Save-Rev", "X-Sha256"};
+  http.collectHeaders(hdrs, 2);
+  int code = http.GET();
+  r.code = code;
+  if (code != 200) {
+    r.err = code > 0 ? String("エラー ") + code : String("通信できません（") + HTTPClient::errorToString(code) + "）";
+    http.end();
+    return r;
+  }
+  r.rev = (uint32_t)http.header("X-Save-Rev").toInt();
+  r.sha256 = http.header("X-Sha256");
+  r.sha256.toLowerCase();
+  BufSink bs{buf, cap, 0, false};
+  SinkStream ss(bufSink, &bs);
+  int n = http.writeToStream(&ss);
+  http.end();
+  r.n = bs.n;
+  if (bs.over) { r.err = "束が大きすぎます"; r.code = -1; }
+  else if (n < 0) { r.err = String("受信が途中で切れました（") + n + "）"; r.code = -1; }
+  return r;
+}
+
+SavePutRes savePut(const Cfg &c, const String &app, const uint8_t *buf, size_t n, uint32_t baseRev, bool force, const String &sha256) {
+  SavePutRes r;
+  HTTPClient http;
+  String path = "/saves/" + app + (force ? String("?force=1") : String("?base_rev=") + baseRev);
+  if (!beginHttp(http, api(c, path))) { r.err = "アドレスが正しくありません"; return r; }
+  http.setTimeout(15000);
+  http.setReuse(false);
+  authorize(http, c);
+  http.addHeader("Content-Type", "application/octet-stream");
+  http.addHeader("X-Sha256", sha256);
+  int code = http.sendRequest("PUT", (uint8_t *)buf, n);
+  String resp = code > 0 ? http.getString() : String();
+  http.end();
+  r.code = code;
+  if (code == 200 || code == 201 || code == 409) {
+    JsonDocument doc;
+    if (!deserializeJson(doc, resp)) {
+      r.rev = doc["rev"] | 0;
+      r.sha256 = String((const char *)(doc["sha256"] | ""));
+      r.sha256.toLowerCase();
+    }
+    if (code == 201) r.code = 200;
+    return r;
+  }
+  r.err = detailOf(resp, code);
+  return r;
+}
+#endif
 
 int cmpVer(const String &a, const String &b) {
   int i = 0, j = 0;

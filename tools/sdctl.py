@@ -12,6 +12,7 @@
   get <sd_path> <local>
   sha <sd_path>
   rm <sd_path>   mkdir <sd_dir>
+  push-elf … [--save-sync] [--save-exclude k1,k2] [--no-save-sync]   セーブの同期（無指定なら機器の上の今の save を引き継ぐ）
   push-app <id> <firmware.bin> --name N --version V [--description D] [--icon icon.png] [--color #RRGGBB] [--install]
                                          /apps/<id>/app.bin と app.json（sha256 入り）を置く。--install は USB で「SD から面へ入れる」まで行う
   install <id> / boot <id>               機器に SD から面へ入れさせる・起動させる（USB のみ）
@@ -171,10 +172,19 @@ class Usb:
             inflight = 0
 
             def ack():
-                a = self.ser.read(1)
-                if a != b".":
-                    rest = (a + self.ser.readline()).decode("utf-8", "replace")
-                    raise DevError("put: " + rest.strip())
+                # 受け取りの印は "."。機器の裏の仕事（起動直後のセーブの同期の "wifi: …"・"[save] …" など）の記録の行が
+                # 挟まることがあるので、ERR 以外の行は読み飛ばして印を待つ（2026-12-12: put が "wifi: primary" で止まった）
+                end = time.time() + 10
+                while time.time() < end:
+                    a = self.ser.read(1)
+                    if a == b".":
+                        return
+                    if not a:
+                        continue
+                    rest = (a + self.ser.readline()).decode("utf-8", "replace").strip()
+                    if rest.startswith("ERR"):
+                        raise DevError("put: " + rest)
+                raise DevError("put: 受け取りの印が来ない")
             sent = 0
             for o in range(0, size, block):
                 chunk = data[o:o + block]
@@ -187,9 +197,13 @@ class Usb:
             while inflight:
                 ack(); inflight -= 1
             self.ser.timeout = 0.2
-            r = self.readline(30)
-            if not r.startswith("OK"):
-                raise DevError("put: " + r)
+            end = time.time() + 30
+            while True:   # 記録の行を読み飛ばして OK / ERR を待つ
+                r = self.readline(max(1, end - time.time()))
+                if r.startswith("OK"):
+                    break
+                if r.startswith("ERR") or time.time() > end:
+                    raise DevError("put: " + r)
 
     def put_file(self, path, local, progress=None):
         with open(local, "rb") as f:
@@ -383,6 +397,39 @@ def push_app(a, t):
         print(t.install(id_))
 
 
+def push_elf(a, t):
+    """M5OS: ELF アプリを置く（/apps/<id>/app.elf と app.json）。--flash は CoreS3 の本体の FAT（/ffat/apps）。StopWatch は常に本体"""
+    id_, elfp = a.args[0], a.args[1]
+    with open(elfp, "rb") as f:
+        head = f.read(4)
+    if head != b"\x7fELF": raise SystemExit("ELF ではありません")
+    size = os.path.getsize(elfp)
+    meta = {"name": a.name or id_, "version": a.version or "1", "sha256": sha256_file(elfp)}
+    if a.description: meta["description"] = a.description
+    if a.icon: meta["icon"] = icon_b64(a.icon)
+    if a.color: meta["color"] = a.color if a.color.startswith("#") else "#" + a.color
+    if a.stack: meta["stack"] = a.stack
+    base = ("/ffat" if a.flash else "") + "/apps/%s/" % id_
+    # セーブの同期（docs/savesync.md）。--save-sync / --save-exclude で指定。--no-save-sync で外す。
+    # どれも無ければ、機器の上の今の app.json の "save" を引き継ぐ（置き直しで同期の設定が消えないように）
+    if a.save_sync or a.save_exclude:
+        meta["save"] = {"sync": True}
+        if a.save_exclude: meta["save"]["exclude"] = [k for k in a.save_exclude.split(",") if k]
+    elif not a.no_save_sync:
+        try:
+            old = json.loads(t.get_bytes(base + "app.json"))
+            if isinstance(old.get("save"), dict): meta["save"] = old["save"]
+        except Exception:
+            pass
+    t.put_file(base + "app.elf", elfp)
+    t.put_bytes(base + "app.json", json.dumps(meta, ensure_ascii=False).encode())
+    print("置きました %s（%d バイト sha256 %s…）%s" % (base, size, meta["sha256"][:12], " save=" + json.dumps(meta["save"], ensure_ascii=False) if "save" in meta else ""))
+    if a.launch:
+        with t.lock:
+            t.command(("launch %s %s" % (id_, "flash" if a.flash else "")).strip(), timeout=10)
+        print("起動を頼みました")
+
+
 def bench(a, t):
     size = a.size
     rows = [("put", put_speed(t, size, "b1"))]
@@ -402,6 +449,12 @@ def main():
     ap.add_argument("--port")
     ap.add_argument("--name"); ap.add_argument("--version"); ap.add_argument("--description"); ap.add_argument("--icon"); ap.add_argument("--color", help="アイコンの色 #RRGGBB（絵が無いとき）")
     ap.add_argument("--install", action="store_true")
+    ap.add_argument("--flash", action="store_true", help="push-elf: CoreS3 の本体の FAT へ置く（既定は SD。StopWatch は常に本体）")
+    ap.add_argument("--save-sync", action="store_true", help="push-elf: app.json に save.sync を入れる（セーブを SD・ControlDeck・機器のあいだで同期。docs/savesync.md）")
+    ap.add_argument("--save-exclude", help="push-elf: 同期しない NVS の鍵（カンマ区切り。例 sound,vol）。--save-sync を含む")
+    ap.add_argument("--no-save-sync", action="store_true", help="push-elf: save を入れない（指定が無ければ機器の上の今の save を引き継ぐ）")
+    ap.add_argument("--launch", action="store_true", help="push-elf: 置いたら起動する")
+    ap.add_argument("--stack", type=int, default=0, help="push-elf: アプリのスタック（バイト）。16KB より大きいときだけ別のタスクで動かす")
     ap.add_argument("--delete-extra", action="store_true"); ap.add_argument("--verify", action="store_true"); ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--last", nargs="*", help="sync で最後に送るファイル（SD のフォルダからの相対）")
     ap.add_argument("--size", type=int, default=1 << 20)
@@ -420,6 +473,7 @@ def main():
     elif c == "rm": first.rm(a.args[0]); print("OK")
     elif c == "mkdir": first.mkdir(a.args[0]); print("OK")
     elif c == "push-app": push_app(a, usb)
+    elif c == "push-elf": push_elf(a, usb)
     elif c == "install": print(usb.install(a.args[0]))
     elif c == "boot": usb.boot(a.args[0]); print("OK")
     elif c == "apps":

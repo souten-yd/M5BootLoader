@@ -11,6 +11,7 @@
 //   install <id> / boot <id>  → main.cpp が扱う（SD から面へ入れる・起動する）
 // パスは xfer::okPath（".." などを拒否）。.tmp へ書いて照合してから置き換える。
 #pragma once
+#include "psbuf.h"
 #include <Arduino.h>
 #include "sdfile.h"
 #include "xfer.h"
@@ -92,23 +93,24 @@ inline void put(const std::string &path, uint32_t size, uint32_t crc) {
   Serial.printf("OK %u %08x\n", (unsigned)size, (unsigned)p.crcValue());
 }
 
-inline void get(const std::string &path) {
+inline void get(std::string path) {
   uint32_t size = 0;
   File f;
   {
     sdlock::Guard g;
-    if (!sdstore::begin()) { Serial.println("ERR sd"); return; }
-    f = SD.open(path.c_str(), FILE_READ);
+    fs::FS *F = vfs::pick(path);
+    if (!F) { Serial.println("ERR sd"); return; }
+    f = F->open(path.c_str(), FILE_READ);
     if (!f || f.isDirectory()) { if (f) f.close(); Serial.println("ERR open"); return; }
     size = f.size();
   }
   uint32_t c = ~0u;
-  static uint8_t b[4096];
+  PSBUF(b, 4096);
   Serial.printf("DATA %u\n", (unsigned)size);
   Serial.flush();
   for (uint32_t left = size; left;) {
     int n;
-    { sdlock::Guard g; n = f.read(b, left < sizeof b ? left : sizeof b); }
+    { sdlock::Guard g; n = f.read(b, left < b_n ? left : b_n); }
     if (n <= 0) break;
     c = xfer::crcUpdate(c, b, n);
     if (!writeAll(b, n)) break;
@@ -151,16 +153,18 @@ inline bool handle(const String &lineS) {
   } else if (cmd == "rm") {
     if (!xfer::okPath(arg)) { Serial.println("ERR path"); return true; }
     bool exists;
-    { sdlock::Guard g; exists = sdstore::begin() && SD.exists(arg.c_str()); }
+    { sdlock::Guard g; std::string a2 = arg; fs::FS *F = vfs::pick(a2); exists = F && F->exists(a2.c_str()); }
     if (!exists) Serial.println("ERR missing");
     else Serial.println(sdfile::removeTree(arg) ? "OK" : "ERR remove");
   } else if (cmd == "mkdir") {
     if (!xfer::okDir(arg) || arg == "/") { Serial.println("ERR path"); return true; }
     sdlock::Guard g;
-    if (!sdstore::begin()) { Serial.println("ERR sd"); return true; }
-    std::string d = arg.back() == '/' ? arg : arg + "/";
-    sdfile::mkdirs(d + "x");
-    Serial.println(SD.exists(arg.c_str()) ? "OK" : "ERR mkdir");
+    std::string a2 = arg;
+    fs::FS *F = vfs::pick(a2);
+    if (!F) { Serial.println("ERR sd"); return true; }
+    std::string d = a2.back() == '/' ? a2 : a2 + "/";
+    sdfile::mkdirs(*F, d + "x");
+    Serial.println(F->exists(a2.c_str()) ? "OK" : "ERR mkdir");
   } else {
     return false;
   }
