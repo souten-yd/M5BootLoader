@@ -584,7 +584,9 @@ launch を送った時刻からの秒（0.9.33。USB のログに PC で受け�
 - 同じ深層・100度・座標・入力・音で、ウォームアップ後に `perf reset` → `t frameqa start 240`、操作を揃え、終了後に `t frameqa`。ABBAで比較する。完了フレームの `interval` の中央値と nearest-rank p95、および採取件数・除外件数も残す（1秒超は `rejected`、黙って捨てた扱いにしない）。40,000 / 33,333µs はそれぞれ25 / 30 FPSの目安。
 - `render` は描画、`submit` は送信呼び出し、`prewait` は既存の前フレームDMA待ち、`work` は描画・送信発行と音声復帰まで。処理は重なり得るので足さない。非同期の `submit` はLCD転送完了時刻ではない。StopWatchでは既存 `t rsend` / `t rdma` の丸画面可視帯を表示同一の比較候補にする。
 
-- resident 試作 `ca33a87` は CoreS3 / StopWatch ともM5OS公開シンボル・再配置検査に合格。ゲーム内セーブ・設定は試験中だけRAMに隔離するが、OS側の同期・キャッシュは別。既存115素材のホスト読み込みは画面形状×画質の4条件で失敗・予算超過とも0。別IDの試験アプリは通常版と同じ素材に自動で届かず、特にStopWatchは現行shimから同梱FAT素材を読めない。通常版の素材や設定を流用・上書きせず、専用の読み取り経路を用意するまで実機の負荷比較は保留。
+- resident 試作 `ca33a87` は CoreS3 / StopWatch ともM5OS公開シンボル・再配置検査に合格。ゲーム内セーブ・設定は試験中だけRAMに隔離するが、OS側の同期・キャッシュは別。既存115素材のホスト読み込みは画面形状×画質の4条件で失敗・予算超過とも0。別IDの試験アプリは通常版と同じ素材に自動で届かず、特にStopWatchは現行shimから同梱FAT素材を読めない。通常版の素材や設定を流用・上書きしない。
+
+- 追加試作 `7794ab8` はQA専用の読み取り専用ディレクトリを使用。CoreS3向けSD ZIPを展開し、115素材の全SHA一致・ホスト読み込み4条件合格を確認。StopWatch向けの読み取り版もELF検査に合格したが、内蔵FAT約7.14MBに同一素材約11.87MB＋ELFは入らない。素材を削るだけでは別負荷になるため、同じ素材参照・途中フレーム・音声イベントが確認できない削減パックは比較に使わない。両機種とも実機FPSは未計測。
 
 参考: [LVGLの分割描画と2バッファDMA](https://docs.lvgl.io/docs/open/9.2/porting/display.html) は「描いて送るのを重ねる」設計。 [TFT_eSPIの実測報告](https://github.com/Bodmer/TFT_eSPI/discussions/2332) は描画と転送を分けた単純なシーンでの例で、ChaosDivingの成績ではない。 [Espressif SPI Master](https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/api-reference/peripherals/spi_master.html) にあるPSRAM直結のDMAフラグは、使用中のSDKとパネル実装に存在し、画素一致・SD競合・p95で改善が確認できる場合にのみ候補とする。SPI周波数を上げるだけの実験は7章のとおり見送り。
 
