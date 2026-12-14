@@ -49,6 +49,7 @@ The original ELF request API continues returning only the loader status. The new
 `esp_elf_request_result()` writes the app's result separately, only after normal return.
 `elfrun::runReturning()` calls the same relocation, constructors, and finalization logic
 synchronously without calling any launcher, storage/ledger or reset entrypoint.
+The returning path does not print the relocated entry address; ordinary startup still logs it.
 No menu, catalogue, USB command or OS setup path invokes this function.
 
 A review build can link the exact `m5os_reviewed_komugi_ram` entry with
@@ -84,9 +85,15 @@ evidence of a successful #30 teardown; that integration remains disabled.
 The build explicitly links only these getters with the offline entry:
 
 ```sh
-PLATFORMIO_BUILD_FLAGS='-DM5OS_ENABLE_REVIEWED_STARWAKE_OFFLINE=1 -Wl,-u,m5os_run_reviewed_starwake_offline -Wl,-u,esp_bt_controller_get_status -Wl,-u,ble_hs_is_enabled' \
-   bash tools/build_os.sh stopwatch # or cores3
+PLATFORMIO_BUILD_FLAGS='-DM5OS_ENABLE_REVIEWED_STARWAKE_OFFLINE=1 -DM5OS_STARWAKE_TARGET=2 -Wl,-u,m5os_run_reviewed_starwake_offline -Wl,-u,esp_bt_controller_get_status -Wl,-u,ble_hs_is_enabled' \
+   bash tools/build_os.sh stopwatch # use M5OS_STARWAKE_TARGET=1 with cores3
 ```
+
+Flag value 0 or an undefined feature flag does not compile the entry. Opt-in
+requires an explicit known target matching the compiled board; unknown targets
+fail the build. The radio checks mean Bluetooth controller IDLE and NimBLE
+disabled, not Wi-Fi disabled. An existing trusted Wi-Fi streaming transport may
+bring bytes to PSRAM; the offline Starwake app never calls Wi-Fi itself.
 
 The real artifact imports are compared with the OS export list for each board.
 The trusted caller must own the aligned PSRAM allocation for the entire

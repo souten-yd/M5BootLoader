@@ -1,6 +1,13 @@
 #include "ram_starwake.h"
 
-#ifdef M5OS_ENABLE_REVIEWED_STARWAKE_OFFLINE
+#if defined(M5OS_ENABLE_REVIEWED_STARWAKE_OFFLINE) && M5OS_ENABLE_REVIEWED_STARWAKE_OFFLINE
+// Explicitly select the reviewed hardware. An absent, unexpected or cross-built
+// target must never promote another board to StopWatch by default.
+#if !defined(M5OS_STARWAKE_TARGET) || (M5OS_STARWAKE_TARGET != 1 && M5OS_STARWAKE_TARGET != 2)
+#error "M5OS_STARWAKE_TARGET must be explicit: 1=CoreS3, 2=StopWatch"
+#elif (M5OS_STARWAKE_TARGET == 1 && !defined(BOARD_CORES3)) || (M5OS_STARWAKE_TARGET == 2 && defined(BOARD_CORES3))
+#error "M5OS_STARWAKE_TARGET does not match the compiled hardware"
+#endif
 #include "elfrun.h"
 #include <esp_heap_caps.h>
 #include <esp_memory_utils.h>
@@ -48,7 +55,7 @@ struct Ops {
 }
 extern "C" ramstarwake::Result m5os_run_reviewed_starwake_offline(const uint8_t *data,size_t len) {
   Ops ops;
-#ifdef BOARD_CORES3
+#if M5OS_STARWAKE_TARGET == 1
   return ramstarwake::run<true,ramstarwake::Board::CoreS3>(data,len,ramstarwake::id,ramstarwake::Core.board,ops);
 #else
   return ramstarwake::run<true,ramstarwake::Board::StopWatch>(data,len,ramstarwake::id,ramstarwake::Watch.board,ops);

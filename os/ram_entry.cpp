@@ -1,6 +1,6 @@
 #include "ram_entry.h"
 
-#if defined(M5OS_ENABLE_KOMUGI_RAM_ENTRY) && !defined(BOARD_CORES3)
+#if defined(M5OS_ENABLE_KOMUGI_RAM_ENTRY) && M5OS_ENABLE_KOMUGI_RAM_ENTRY && !defined(BOARD_CORES3)
 #include "elfrun.h"
 #include <esp_memory_utils.h>
 #include <mbedtls/sha256.h>
