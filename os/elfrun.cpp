@@ -67,7 +67,8 @@ bool take(Req &out) {
 
 bool appRunning() { return g_running; }
 
-Result run(const uint8_t *buf, size_t len, const char *id, const char *board, uint32_t stackBytes) {
+static Result runImpl(const uint8_t *buf, size_t len, const char *id, const char *board,
+                      uint32_t stackBytes, int *returnValue) {
   Result r;
   esp_elf_t elf;
   esp_elf_init(&elf);
@@ -75,6 +76,7 @@ Result run(const uint8_t *buf, size_t len, const char *id, const char *board, ui
   int rc = esp_elf_relocate(&elf, buf, len);
   r.relocMs = millis() - t0;
   if (rc != 0) {
+    if (returnValue) r.rc = rc;
     esp_elf_deinit(&elf);
     r.err = String("読み込みの失敗（") + rc + "）";
     return r;
@@ -89,7 +91,7 @@ Result run(const uint8_t *buf, size_t len, const char *id, const char *board, ui
   g_running = true;
   uint32_t t1 = millis();
   if (stackBytes == 0) {   // 呼んだタスク（Arduino の loop のタスク）でそのまま動かす。別のスタックを内蔵 RAM に取らない
-    r.rc = esp_elf_request(&elf, 0, 2, argv);
+    r.rc = esp_elf_request_result(&elf, 0, 2, argv, returnValue);
     r.runMs = millis() - t1;
     g_running = false;
     esp_elf_deinit(&elf);
@@ -115,6 +117,17 @@ Result run(const uint8_t *buf, size_t len, const char *id, const char *board, ui
   r.rc = j.rc;
   esp_elf_deinit(&elf);
   return r;
+}
+
+Result run(const uint8_t *buf, size_t len, const char *id, const char *board, uint32_t stackBytes) {
+  return runImpl(buf, len, id, board, stackBytes, nullptr);
+}
+
+Returned runReturning(const uint8_t *buf, size_t len, const char *id, const char *board) {
+  Returned result;
+  result.loader = runImpl(buf, len, id, board, 0, &result.appCode);
+  result.returned = result.loader.err.isEmpty() && result.loader.rc == 0;
+  return result;
 }
 
 }  // namespace elfrun

@@ -201,6 +201,10 @@ int esp_elf_relocate_source(esp_elf_t *elf, const elf_source_t *src);
  */
 int esp_elf_request(esp_elf_t *elf, int opt, int argc, char *argv[]);
 
+/** Same loader status as esp_elf_request. If non-NULL, app_result is assigned
+ * only when app_main returns normally; it is never the loader status. */
+int esp_elf_request_result(esp_elf_t *elf, int opt, int argc, char *argv[], int *app_result);
+
 /**
  * @brief Finalize an ELF image without releasing its memory or MMU mappings.
  *

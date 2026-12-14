@@ -43,3 +43,20 @@ requiring an offline app. Tiny payload trials can turn Wi-Fi off, but a later la
 game may use a separate, read-only, authenticated on-demand asset session. Such a
 session needs its own scoped asset contract and teardown and cannot silently
 install or cache to FFat; it is not implemented or validated here.
+
+## Result-preserving compile gate (StopWatch, still disconnected)
+The original ELF request API continues returning only the loader status. The new
+`esp_elf_request_result()` writes the app's result separately, only after normal return.
+`elfrun::runReturning()` calls the same relocation, constructors, and finalization logic
+synchronously without calling any launcher, storage/ledger or reset entrypoint.
+No menu, catalogue, USB command or OS setup path invokes this function.
+
+A review build can link the exact `m5os_reviewed_komugi_ram` entry with
+`-DM5OS_ENABLE_KOMUGI_RAM_ENTRY=1 -Wl,-u,m5os_reviewed_komugi_ram`. This admits only
+the audited StopWatch Komugi artifact (11,308 B, SHA-256
+`af4b202cfe6a04087092480b315b5dc63993081594aebe6867ea00beeef2c78e`)
+from the caller-owned aligned PSRAM buffer; failed verification causes no relocation
+or execution. Results 42/43/44/45 belong to the app, not the loader. The caller still
+owns display recovery, allocation lifetime, exclusive execution, and crash recovery.
+Do not flash this review build merely to obtain the entry, and do not treat this
+single native allowlist as a sandbox or a general-purpose RAM app launcher.
