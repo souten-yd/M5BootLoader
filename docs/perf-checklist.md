@@ -578,6 +578,12 @@ launch を送った時刻からの秒（0.9.33。USB のログに PC で受け�
 3. 各場面で A→B→A→B、ウォームアップを同じにし、最低10秒ずつ測る。`perf` と `t prof` で描画（暗さ/地形/HUD）、送信、ゲーム処理、待ちを分け、中央値・p95・最大、転送画素数、内蔵RAMの最大空き塊とPSRAMの残りを記録する。1ms程度の差は安定して再現するまで採用しない。
 4. 補正しない比較があるなら使用する（PC の cull は `nocull=1`、HUD は `t hudlazy 0/1`）。最初に画素一致、次に実機の速度。見た目を変える案だけは別の比較絵と利用者の確認を要する。
 
+### 28.3 フレーム時間を現物で採る
+
+- 試作 `66d05c3` の `cores3-frameqa` / `stopwatch-frameqa` は試験専用。最大240フレームを固定容量で蓄積し、描画ごとのログや追加のDMA同期は行わない。通常版のサイズは両機種とも変化なし。試験版のみ静的RAMが各4,824 B増加。通常・試験の4ビルドとPCの集計テストは合格、実機は未計測。
+- 同じ深層・100度・座標・入力・音で、ウォームアップ後に `perf reset` → `t frameqa start 240`、操作を揃え、終了後に `t frameqa`。ABBAで比較する。完了フレームの `interval` の中央値と nearest-rank p95、および採取件数・除外件数も残す（1秒超は `rejected`、黙って捨てた扱いにしない）。40,000 / 33,333µs はそれぞれ25 / 30 FPSの目安。
+- `render` は描画、`submit` は送信呼び出し、`prewait` は既存の前フレームDMA待ち、`work` は描画・送信発行と音声復帰まで。処理は重なり得るので足さない。非同期の `submit` はLCD転送完了時刻ではない。StopWatchでは既存 `t rsend` / `t rdma` の丸画面可視帯を表示同一の比較候補にする。
+
 参考: [LVGLの分割描画と2バッファDMA](https://docs.lvgl.io/docs/open/9.2/porting/display.html) は「描いて送るのを重ねる」設計。 [TFT_eSPIの実測報告](https://github.com/Bodmer/TFT_eSPI/discussions/2332) は描画と転送を分けた単純なシーンでの例で、ChaosDivingの成績ではない。 [Espressif SPI Master](https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/api-reference/peripherals/spi_master.html) にあるPSRAM直結のDMAフラグは、使用中のSDKとパネル実装に存在し、画素一致・SD競合・p95で改善が確認できる場合にのみ候補とする。SPI周波数を上げるだけの実験は7章のとおり見送り。
 
 ## 育て方（この文書の決まり）
