@@ -599,6 +599,7 @@ launch を送った時刻からの秒（0.9.33。USB のログに PC で受け�
 | D8 | 23.7 / 44.13ms | 23.8 / 44.15ms |
 
 - 全フレームに再現性のある改善は見えない。25 FPSのp95目安（40ms）と30 FPS（33.3ms）は未達。内蔵キャンバスの `dbufdiff` は設定表示で、この場面の実送信は全幅の帯。実測では差分0・全面送信（1フレーム153,600バイト）のため、方式名を切り替えるだけで削減できるとは扱わない。
+- 転送帯数だけをBのD6で4→2→2→4（各240フレーム）と変更。4帯は平均24.9 FPS・p95 42.50ms、2帯は平均22.9 FPS・p95 46.04ms（2回の中央値）。描画p95は28.37→20.83msに短くなったが、前回DMA待ちは4.66→12.34msに増加。ホストの画素比較1,120条件で差0、実機音切れ0でも、総フレームが悪化したため2帯は採用しない。SPI周波数は変えず、次は同じ4帯で転送開始・待ちの重なりを改善できるか測る。
 - StopWatchは利用者の指定により内蔵FATへの試験アプリ・素材保存を行わない。RAM起動と読み取り専用の素材ストリーミングで、同じ負荷を確認してから別計測する。
 
 参考: [LVGLの分割描画と2バッファDMA](https://docs.lvgl.io/docs/open/9.2/porting/display.html) は「描いて送るのを重ねる」設計。 [TFT_eSPIの実測報告](https://github.com/Bodmer/TFT_eSPI/discussions/2332) は描画と転送を分けた単純なシーンでの例で、ChaosDivingの成績ではない。 [Espressif SPI Master](https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/api-reference/peripherals/spi_master.html) にあるPSRAM直結のDMAフラグは、使用中のSDKとパネル実装に存在し、画素一致・SD競合・p95で改善が確認できる場合にのみ候補とする。SPI周波数を上げるだけの実験は7章のとおり見送り。
