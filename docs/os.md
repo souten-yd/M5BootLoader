@@ -81,7 +81,15 @@ StopWatch（2026-12-12）。速さが揃ったのは内蔵 RAM の直しの後�
 ### 2.5 公開の記号（アプリが使える関数）
 
 - 範囲は `tools/gen_keep.py`: M5Unified・M5GFX（フォントのデータと HDMI を除く）・Arduino の core とライブラリ（WiFi・HTTPClient・NetworkClientSecure・Preferences・SD・FS・FFat・SPI・Wire）・ESP-IDF の基本（FreeRTOS・heap・esp_timer・ringbuf・log・GPIO・I2S・LEDC・SPI・I2C・NVS）・libm・C の標準の一部。OS が使わない関数も `-Wl,-u` でリンクに残す。
-- **公開しないもの**: TinyUSB（Serial は HWCDC なので不要・内蔵 RAM 31KB）と Bluetooth（IRAM 20KB）。使うアプリが出たら考える。
+- **公開しないもの**: TinyUSB（Serial は HWCDC）と Bluetooth の低レベル API。BLE は下記のアプリ向け ABI 7 関数だけ公開する。Classic Bluetooth は対応しない。
+
+#### BLE 対戦リンク（任意）
+`shim/m5os_ble.h`。画面側 CoreS3 を `M5OS_BLE_DISPLAY`、操作側 StopWatch を `M5OS_BLE_WATCH` とし、両端に同じ128ビットの service / order / state UUIDを指定する。表示側は毎回ランダムな6桁コード（100000〜999999）を表示し、操作側でそのコードを入力してから開始する。通信は BLE Secure Connections + MITM 認証・暗号化必須。OS は永続ボンドを作らない。セーブ、Wi-Fi、機器登録の資格情報は渡さない。
+
+- 明示した `start()` でのみホストとコントローラを初期化。homeでは起動しない。`status()` は 0=停止/1=接続中/2=使用可/負値=利用不可。アプリの主タスクから呼ぶ。
+- 一方向の操作を書き込み・最新状態を読み出す。操作/状態は各1〜20バイト。受け側の操作は最大4件、操作側の送信待ちは1件、新着状態は最新1件のみ。操作がゲームに反映されたかはアプリの状態・連番で確認する（同意や購買などには使わない）。
+- 切断時は保留操作と受信状態を破棄し、再接続して再認証。表示側の最新状態だけ残す。誤ったコードの連続試行は間隔を伸ばす。`stop()`で停止し、停止に失敗した場合はゲートを閉じたまま既存の再起動でホームへ戻る。
+- OSに置く理由: コントローラ・割り込み・NimBLE タスクは、終了時にアンロードされるアプリの ELF に含めない。メモリ優先の試験ビルドは `-DM5OS_NO_BLE`（同じ7記号を残し、`start()`は利用不可）。容量・計測は [perf-checklist.md](perf-checklist.md) を参照。
 - 表（`tools/gen_exports.py`）は名前の FNV-1a 32 ビットと番地の組。名前の文字列は持たない。ハッシュが重なればビルドを止める。2 回目のリンクの `firmware.elf` から作り、3 回目で入れる（`tools/build_os.sh`。1 回目は部品を作るだけ）。
 - **OS を作り直したら、ELF は作り直さなくてよい**（名前で結ぶので番地が変わっても動く）。ただし公開の範囲を狭めたら、その記号を使う ELF は起動しない（読み込みの失敗で一覧へ戻る）。
 

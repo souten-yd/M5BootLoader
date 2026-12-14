@@ -262,3 +262,12 @@ font DejaVu24
 font DejaVu40
 font DejaVu56
 font DejaVu72
+
+## 二台で遊ぶアプリ向け BLE（ESP32-S3、開始時だけロード。NimBLE 本体は公開しない）
+sym m5os_ble_start
+sym m5os_ble_stop
+sym m5os_ble_status
+sym m5os_ble_set_state
+sym m5os_ble_take_order
+sym m5os_ble_send_order
+sym m5os_ble_take_state
