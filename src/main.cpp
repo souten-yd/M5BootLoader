@@ -53,6 +53,9 @@
 #include <FFat.h>
 #include "../os/appstore.h"
 #include "../os/elfrun.h"
+#if defined(M5OS_FLEET_USB_ENABLE)
+#include "../os/fleet_store.h"
+#endif
 #include "savesyncrun.h"
 #include "sdremote.h"
 #endif
@@ -3383,7 +3386,17 @@ void serialPoll() {
   static String buf;
   while (Serial.available()) {
     char c = Serial.read();
-    if (c == '\n' || c == '\r') { serialCommand(buf); buf = ""; }
+    if (c == '\n' || c == '\r') {
+#if defined(M5OS) && defined(M5OS_FLEET_USB_ENABLE)
+      if (fleet::serial(std::string_view(buf.c_str(), buf.length()))) {
+        // Fleet commands can contain a binary key encoded as hex. Do not make
+        // the by-value serialCommand copy, and clear the reusable receive buffer.
+        for (unsigned i=0; i<buf.length(); ++i) buf.setCharAt(i, '\0');
+      } else
+#endif
+      { serialCommand(buf); }
+      buf = "";
+    }
     else if (buf.length() < 1024) buf += c;   // prov の JSON（Wi-Fi・住所・鍵）が入る長さ
   }
 }
