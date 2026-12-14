@@ -64,6 +64,10 @@ class Usb:
             # 中継（例: socket://127.0.0.1:7781）。口を開いたままの中継を使えば、開くたびの再起動が起きない。
             self.ser = serial.serial_for_url(port, timeout=0.2, write_timeout=3)
         else:
+            # リセットの直後は by-id の口が数秒〜十数秒消える（2026-12-14: 12 秒で戻らず push-elf が失敗した・#25）。出るまで最長 30 秒待つ
+            end = time.time() + 30
+            while not os.path.exists(port) and time.time() < end:
+                time.sleep(0.5)
             self.ser = serial.Serial()
             self.ser.port = port
             self.ser.baudrate = 115200
@@ -88,7 +92,7 @@ class Usb:
                     booted = time.time()
             elif time.time() - last > (1.2 if seen else 5) and (booted is None or time.time() - booted > 5):
                 break
-        end = time.time() + 10
+        end = time.time() + 25   # 口が出てから応答までに 15〜20 秒かかることがある（2026-12-14 両機種・#25）
         while True:
             try:
                 self.caps()
