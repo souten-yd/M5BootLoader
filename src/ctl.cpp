@@ -77,7 +77,13 @@ int fetchApps(const Cfg &c, std::vector<App> &out, String &error, CatalogInfo *i
   out.clear();
   if (info) *info = CatalogInfo();
   HTTPClient http;
-  if (!beginHttp(http, withBoard(api(c, "/apps")))) {
+#if defined(M5OS)
+  constexpr bool m5os = true;
+#else
+  constexpr bool m5os = false;
+#endif
+  const String catalogUrl(boardq::appCatalog(api(c, "/apps").c_str(), boardq::kBoard, m5os).c_str());
+  if (!beginHttp(http, catalogUrl)) {
     error = "アドレスが正しくありません";
     return -1;
   }
