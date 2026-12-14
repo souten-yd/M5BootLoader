@@ -7,6 +7,9 @@
 
 namespace elfrun {
 
+// Bump if the resident ELF marker, argc/argv contract or exported ABI becomes incompatible.
+inline constexpr uint32_t residentAbiRevision = 1;
+
 struct Req {
   char id[24] = {};
   uint8_t where = 0;   // appstore::Where
