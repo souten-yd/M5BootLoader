@@ -163,9 +163,14 @@ handshake, application-I/O and close path or integration of external time into
 certificate validation. An actual implementation must prove those properties
 before adding a caller or a hardware test.
 
-Run `python3 tests/ram_tls_trusted_time_host.py` on a host with OpenSSL.
-It uses a temporary loopback TLS server, numeric connection address, exact DNS
+Run `python3 tests/ram_tls_trusted_time_host.py` on a Linux host with OpenSSL and memfd.
+The generated synthetic CA/certificate/keys stay in anonymous memory descriptors;
+no application configuration, credentials, certificates, or generated images
+are written to a persistent store. It uses a temporary loopback TLS server,
+numeric connection address, exact DNS
 SAN and SNI, explicit `-attime`, and real OpenSSL validation. Wrong CA and DNS
 name, and a certificate outside its validity at the supplied time, are
-rejected; the test supplies no persistent settings, bearer or real endpoint.
-It is a portable control, not a trusted-time provider or MCU TLS evidence.
+rejected. Missing/invalid trusted UTC is rejected before the socket is opened,
+and a deliberately nonresponsive loopback handshake is killed within the
+short host subprocess deadline. The test supplies no bearer or real endpoint.
+It is a host control, not a trusted-time provider or MCU TLS/deadline evidence.
