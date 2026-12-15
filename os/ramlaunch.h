@@ -58,8 +58,15 @@ Status launchStopWatch(const Asset &a, const LocalPin &pin, Ops &ops) {
       uint8_t *bytes;
       ~Release() { ops.releaseRam(bytes); }
     } release{ops,bytes};
+    // closeTransport is required not to throw. A failed close never permits execution.
+    struct Close {
+      Ops &ops;
+      bool pending=true;
+      bool finish() { pending=false; return ops.closeTransport(); }
+      ~Close() { if (pending) (void)ops.closeTransport(); }
+    } close{ops};
     const Transfer t=ops.getExact(path,bytes,a.size);
-    if (!ops.closeTransport()) return Status::Close;
+    if (!close.finish()) return Status::Close;
     if (!t.trustedTls || t.redirected || !t.identityEncoding || t.status!=200 ||
         t.declared!=a.size || t.received!=a.size) return Status::Transport;
     if (!ops.verifySha(bytes,a.size,a.sha)) return Status::Integrity;

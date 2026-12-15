@@ -23,6 +23,17 @@ int main(){
   const Asset a{"cdswqa","stopwatch",digest,path,1176};
   const LocalPin pin{"cdswqa","stopwatch",digest,1176};
   struct NotAnAdapter{} disabled; assert(launchStopWatch(a,pin,disabled)==Status::Disabled);
+#if defined(__cpp_exceptions)
+  struct Throws : Ops {
+    Transfer getExact(const std::string &,uint8_t *,size_t) { throw 1; }
+  } interrupted;
+  try {
+    (void)launchStopWatch<true>(a,pin,interrupted);
+    assert(false);
+  } catch (int) {
+    assert(interrupted.closes==1 && interrupted.frees==1 && !interrupted.runs);
+  }
+#endif
   Ops good; assert(launchStopWatch<true>(a,pin,good)==Status::Ok && good.runs==1 && good.frees==1);
   auto reject=[&](Asset x,LocalPin p,Ops &o,Status s){assert(launchStopWatch<true>(x,p,o)==s && !o.runs);};
   Ops untrusted; reject(a,{"cdswqa","stopwatch",std::string(64,'b'),1176},untrusted,Status::Policy);
