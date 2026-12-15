@@ -104,3 +104,30 @@ Failures return statuses; no FFat/SD/NVS, OTA, provisioning, reboot, or diagnost
 path is called. No download or token handling is added. These exact builds are
 engineering review artifacts, not images for physical flashing; the native
 applications and radios have not run in device QA.
+
+## Source-only transport seam (still not linked to a device)
+`os/ram_readonly_tls.h` is default-disabled, including when the reader and
+client provide no platform APIs. It reads only the existing `cdwifi` and
+`cdctl` fields through a caller's explicitly read-only adapter; unlike
+`store::load`, it does not use the legacy namespace or migrate anything.
+The configuration's URL is not a trust root. A separately supplied canonical
+HTTPS origin must match it exactly. The caller must also provide a trusted
+CA and verified current time; how those are supplied on a real device is
+not decided here. No runtime provisioning or forced clock adjustment is added.
+
+The transport client must check CA, hostname, certificate time and a finite
+deadline before seeing the bearer, then accept only the exact pinned route,
+HTTP 200, identity encoding, unambiguous length and a body that fits the
+provided PSRAM span. In the future join, `launchStopWatch` must own teardown on
+every path and verify SHA before app entry; this seam cannot verify a platform
+TLS client or prevent a defective Client implementation from misusing memory.
+The supported origin syntax here is lowercase DNS/IPv4 with optional port,
+no path or trailing slash. An actual trust/time policy, Arduino adapter and
+physical verification must be separately agreed and reviewed. The existing
+insecure launcher HTTP client must not implement the adapter. No default or
+opt-in firmware entry, API, or active network connection is added.
+
+Host proof: `tests/ram_readonly_tls_host.cpp` with C++17, warnings-as-errors,
+ASan and UBSan. The same header/fixture compiles to unlinked Xtensa objects
+with the StopWatch and CoreS3 board defines; this is not a firmware link or
+hardware test.
