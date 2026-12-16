@@ -180,3 +180,16 @@ It is a host control, not a trusted-time provider or MCU TLS/deadline evidence.
 `ram_trust_envelope.h` admits an exact fixed-size, domain-tagged synthetic Ed25519 envelope. The key is pinned outside the received body. The signed body binds the board, fresh challenge, target digest, UTC interval and a bounded lease. It has no socket, clock setter, files, device caller, provisioner, or fallback. One synchronous noncopyable owner can admit a valid reply once; this does **not** claim boot-wide replay safety if a caller reuses the nonce or creates multiple owners. Receipt time, expiry, and the conservative RTT adjustment use that owner's monotonic clock. An authorized issuer must timestamp the response to the nonce, not replay a signed clock sample. The proof rejects RTT above three seconds and begins expiry at the request, not receipt.
 
 Before linking: define the canonical board-specific endpoint/CA digest and retain the exact same verified endpoint and CA through dial and TLS setup; prove independent signer-key provisioning, CSPRNG-and-one-owner boot lifetime, reliable delay bound, bounded embedded Ed25519 verification without network reads or persistence, and actual no-write execution on StopWatch. The Linux test generates temporary synthetic keys and uses OpenSSL for actual verification; it does not choose a production signer or change device pairing. No firmware or catalog delivery from this draft.
+
+### 署名付き時刻から TLS までのホスト結合試験
+
+合成の機器ID・接続先・CA証明書と一時 Ed25519 鍵を用意し、署名応答の
+単回受付、単回の通信許可、同じ接続先による実TLS、受信サイズ・終端とSHAを
+まとめて試験する。TLSは受付で得た時刻範囲の両端を検証する。試験の接続先は
+ループバックのみで、端末の設定やシリアルは使わない。25件（TLS系12、
+接続先差し替え6、署名・期限7）。後者13件はソケットを開く前に拒否し、
+サーバーが通信を受けていないことも確認する。
+
+最後の実行器はダミー。実機のペアリングからの公開鍵供給、失効、RAM上の
+実行、内蔵ストレージに書かない性質を証明するものではなく、ファームウェアに
+試験をリンクしない。
