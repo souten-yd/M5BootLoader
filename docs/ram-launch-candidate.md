@@ -174,3 +174,9 @@ rejected. Missing/invalid trusted UTC is rejected before the socket is opened,
 and a deliberately nonresponsive loopback handshake is killed within the
 short host subprocess deadline. The test supplies no bearer or real endpoint.
 It is a host control, not a trusted-time provider or MCU TLS/deadline evidence.
+
+### Unlinked signed time admission experiment
+
+`ram_trust_envelope.h` admits an exact fixed-size, domain-tagged synthetic Ed25519 envelope. The key is pinned outside the received body. The signed body binds the board, fresh challenge, target digest, UTC interval and a bounded lease. It has no socket, clock setter, files, device caller, provisioner, or fallback. One synchronous noncopyable owner can admit a valid reply once; this does **not** claim boot-wide replay safety if a caller reuses the nonce or creates multiple owners. Receipt time, expiry, and the conservative RTT adjustment use that owner's monotonic clock. An authorized issuer must timestamp the response to the nonce, not replay a signed clock sample. The proof rejects RTT above three seconds and begins expiry at the request, not receipt.
+
+Before linking: define the canonical board-specific endpoint/CA digest and retain the exact same verified endpoint and CA through dial and TLS setup; prove independent signer-key provisioning, CSPRNG-and-one-owner boot lifetime, reliable delay bound, bounded embedded Ed25519 verification without network reads or persistence, and actual no-write execution on StopWatch. The Linux test generates temporary synthetic keys and uses OpenSSL for actual verification; it does not choose a production signer or change device pairing. No firmware or catalog delivery from this draft.

@@ -56,6 +56,9 @@ jobs:
           cmake --build build/test
           ctest --test-dir build/test --output-on-failure
 
+      - name: Verify synthetic signed RAM trust envelope
+        run: UBSAN_OPTIONS=halt_on_error=1 python3 tests/ram_trust_envelope_host.py
+
   firmware:
     name: Firmware (${{ matrix.env }})
     runs-on: ubuntu-latest
