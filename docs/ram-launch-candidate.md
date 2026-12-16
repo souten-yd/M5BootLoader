@@ -137,3 +137,40 @@ Host proof: `tests/ram_readonly_tls_host.cpp` with C++17, warnings-as-errors,
 ASan and UBSan. The same header/fixture compiles to unlinked Xtensa objects
 with the StopWatch and CoreS3 board defines; this is not a firmware link or
 hardware test.
+
+## Trusted time and nonblocking I/O: platform acceptance gate
+
+For the current StopWatch, `clockKnown()` is a minimum-year check, not
+evidence of validated time. `restoreClockFromRtc()` trusts a local RTC read,
+and `syncTime()` uses ordinary SNTP or time from the existing unsecured
+ControlDeck transport; the successful route also updates RTC and the ledger.
+No existing pairing field provides an independently trusted CA or validated
+clock. Do not call these routines for a no-write RAM transport, nor treat the
+existing bearer or a catalogue hash as the server trust anchor.
+
+A future scoped adapter needs independent CA + exact DNS origin, and trusted
+current UTC bound to this session (for example, supplied out of band by an
+approved authenticated local host). A pre-issued timestamp without freshness
+is insufficient. Establish the time without the TLS request whose validation
+depends on it, and do not set or write the board RTC or NVS for this path.
+A pre-selected numeric peer can avoid resolving DNS in the critical interval,
+but must not replace validation of the independently configured DNS SAN/SNI.
+Use bounded nonblocking socket, TLS and HTTP operations against one monotonic
+deadline including closure, finite header limits, no redirects, and no
+cleartext fallback. SDK `esp_tls_conn_new_async` and read/write APIs are
+available; those declarations alone do not demonstrate a fully bounded DNS,
+handshake, application-I/O and close path or integration of external time into
+certificate validation. An actual implementation must prove those properties
+before adding a caller or a hardware test.
+
+Run `python3 tests/ram_tls_trusted_time_host.py` on a Linux host with OpenSSL and memfd.
+The generated synthetic CA/certificate/keys stay in anonymous memory descriptors;
+no application configuration, credentials, certificates, or generated images
+are written to a persistent store. It uses a temporary loopback TLS server,
+numeric connection address, exact DNS
+SAN and SNI, explicit `-attime`, and real OpenSSL validation. Wrong CA and DNS
+name, and a certificate outside its validity at the supplied time, are
+rejected. Missing/invalid trusted UTC is rejected before the socket is opened,
+and a deliberately nonresponsive loopback handshake is killed within the
+short host subprocess deadline. The test supplies no bearer or real endpoint.
+It is a host control, not a trusted-time provider or MCU TLS/deadline evidence.
