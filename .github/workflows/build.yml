@@ -59,6 +59,11 @@ jobs:
       - name: Verify synthetic signed RAM trust envelope
         run: UBSAN_OPTIONS=halt_on_error=1 python3 tests/ram_trust_envelope_host.py
 
+      - name: Verify synthetic signed trust through loopback TLS
+        run: |
+          c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=undefined tests/ram_signed_dial_client.cpp -lssl -lcrypto -o build/test/ram_signed_dial_client
+          UBSAN_OPTIONS=halt_on_error=1 python3 -B tests/ram_signed_dial_host.py build/test/ram_signed_dial_client
+
   firmware:
     name: Firmware (${{ matrix.env }})
     runs-on: ubuntu-latest
