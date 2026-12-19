@@ -7,6 +7,8 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <Preferences.h>
+#include <esp_timer.h>
+#include <nvs.h>
 extern "C" {
 #include "esp_elf.h"
 }
@@ -29,6 +31,36 @@ void appTask(void *p) {
   j->rc = esp_elf_request(j->elf, 0, j->argc, j->argv);
   xTaskNotifyGive(j->waiter);
   vTaskDelete(nullptr);
+}
+
+// 起動の確認の印（cdlaunch の ok = try）を OS が書く。shim の launcher::confirm() を呼ばないアプリでも、20 秒動き続けたら「正常に起動した」と見なす
+// （呼ばないアプリは次の起動で「前回の起動を確認できませんでした」になり、自動起動が止まっていた）。
+// esp_timer の 1 回きりのタイマー（内蔵 RAM は管理の数十バイトだけ・タスクは作らない）。コールバックは esp_timer のタスク（スタック 8KB）で
+// NVS の C API だけを使う（Arduino の String・Preferences を使わない）。NVS の書き込みはライブラリ内の錠で直列になるので、アプリが同時に
+// Preferences を書いても壊れない。アプリが confirm() を呼んでも同じ値（try）を書くだけで二重に困らない。
+constexpr uint64_t kConfirmAfterUs = 20ULL * 1000 * 1000;
+esp_timer_handle_t g_okTimer = nullptr;
+void okCb(void *) {
+  nvs_handle_t h;
+  if (nvs_open("cdlaunch", NVS_READWRITE, &h) != ESP_OK) return;
+  uint32_t t = 0, ok = 0;
+  nvs_get_u32(h, "try", &t);
+  bool haveOk = nvs_get_u32(h, "ok", &ok) == ESP_OK;
+  if (t != 0 && (!haveOk || ok != t)) { nvs_set_u32(h, "ok", t); nvs_commit(h); }   // 同じ値なら書かない（NVS の書き込みを増やさない）
+  nvs_close(h);
+}
+void startConfirmTimer() {
+  esp_timer_create_args_t a = {};
+  a.callback = okCb;
+  a.dispatch_method = ESP_TIMER_TASK;
+  a.name = "osok";
+  if (esp_timer_create(&a, &g_okTimer) == ESP_OK) esp_timer_start_once(g_okTimer, kConfirmAfterUs);
+}
+void stopConfirmTimer() {
+  if (!g_okTimer) return;
+  esp_timer_stop(g_okTimer);
+  esp_timer_delete(g_okTimer);
+  g_okTimer = nullptr;
 }
 }  // namespace
 
@@ -88,11 +120,13 @@ Result run(uint8_t *buf, size_t len, const char *id, const char *board, uint32_t
   Serial.printf("[os] elf entry=%p psram_free=%u\n", (void *)elf.entry, (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));   // ELF の像を返した後の PSRAM の空き
   Serial.flush();
   g_running = true;
+  startConfirmTimer();   // app_main に入ってから 20 秒で ok を書く
   uint32_t t1 = millis();
   if (stackBytes == 0) {   // 呼んだタスク（Arduino の loop のタスク）でそのまま動かす。別のスタックを内蔵 RAM に取らない
     r.rc = esp_elf_request(&elf, 0, 2, argv);
     r.runMs = millis() - t1;
     g_running = false;
+    stopConfirmTimer();
     esp_elf_deinit(&elf);
     return r;
   }
@@ -106,6 +140,7 @@ Result run(uint8_t *buf, size_t len, const char *id, const char *board, uint32_t
   if (ok != pdPASS) ok = xTaskCreatePinnedToCore(appTask, "m5app", stackBytes, &j, 1, nullptr, 1);   // 他の塊に入らなければ、そのまま
   if (ok != pdPASS) {
     g_running = false;
+    stopConfirmTimer();
     esp_elf_deinit(&elf);
     r.err = "タスクを作れません";
     return r;
@@ -113,6 +148,7 @@ Result run(uint8_t *buf, size_t len, const char *id, const char *board, uint32_t
   ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
   r.runMs = millis() - t1;
   g_running = false;
+  stopConfirmTimer();
   r.rc = j.rc;
   esp_elf_deinit(&elf);
   return r;
