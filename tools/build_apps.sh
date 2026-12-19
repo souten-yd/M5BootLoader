@@ -13,7 +13,7 @@ elfapp=${ELFAPP:-tools/elfapp.py}
 case $dev in stopwatch) U=STOPWATCH;; cores3) U=CORES3;; *) echo "機種は stopwatch か cores3"; exit 2;; esac
 env=os_$dev; elf=$out/$app-$dev.elf; mkdir -p "$out"
 FW=~/.platformio/packages/framework-arduinoespressif32/libraries
-run() { python3 "$elfapp" --env "$env" --out "$elf" "$@"; }
+run() { python3 "$elfapp" --env "$env" --out "$elf" --app-id "$app" "$@"; }   # --app-id: 機種印（目録の照合）
 case $app in
   chaoshead)   # ChaosHead: <src> は ChaosHead/ChaosHead のある場所
     run -D CHAOS_LAUNCHER=1 -D CHAOS_$U=1 --flag=-std=gnu++17 --flag=-O2 -I "$src/ChaosHead" apps/chaoshead/entry.cpp "$src/ChaosHead/RuntimeApp.cpp";;

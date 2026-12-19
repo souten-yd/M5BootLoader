@@ -25,7 +25,7 @@
 実機では、この道具を走らせる人（司令塔）だけが動かす。
 """
 import argparse
-import os
+import os, shutil
 import re
 import statistics
 import subprocess
@@ -38,7 +38,7 @@ try:
 except ImportError:  # --help だけは通す
     serial = None
 
-ESPTOOL = os.environ.get("ESPTOOL", "esptool")
+ESPTOOL = os.environ.get("ESPTOOL") or shutil.which("esptool") or os.path.expanduser("~/.platformio/penv/bin/esptool")   # PATH に無いとき（Claude の環境）は PlatformIO の物
 
 
 def reset_device(port, wait_open=True):
@@ -68,14 +68,9 @@ class Port:
         end = time.time() + timeout
         while time.time() < end:
             try:
-                s = serial.Serial()
-                s.port = self.path
-                s.baudrate = 115200
-                s.timeout = 0.05
-                s.write_timeout = 3
-                s.dtr = False
-                s.rts = False
-                s.open()
+                # tools/seq.py と同じ開き方（DTR・RTS を既定のまま）。False にして開き直すと、USB-JTAG の口では
+                # 再起動の途中の機器をもう一度リセットすることがあり、起動の要求（osreq）を取った直後に止まった（2026-12-19 StopWatch）
+                s = serial.Serial(self.path, 115200, timeout=0.05, write_timeout=3)
                 self.s = s
                 return True
             except Exception:
@@ -281,6 +276,7 @@ def main():
     ap.add_argument("--back", default="", help="アプリから OS へ戻す命令（例 \"t back\"）。省くとリセット")
     ap.add_argument("--timeout", type=float, default=60, help="返事を待つ最長の秒")
     ap.add_argument("--no-reset", action="store_true", help="esptool のリセットを使わない")
+    ap.add_argument("--log", default="", help="読んだ出力を全部このファイルへ書く（失敗の調べ）")
     a = ap.parse_args()
     if serial is None:
         sys.exit("pyserial が要ります（pip は使わず、既存の環境の pyserial を使う）")
@@ -293,6 +289,9 @@ def main():
     p = Port(a.port)
     if not p.s:
         sys.exit("口を開けません: " + a.port)
+    # リセットの後は、前回のアプリの自動起動（USB リセットのときは 10 秒の待ち）が始まる前に入力して OS の一覧に留める（2026-12-19。3 秒ごとでは間に合わず、自動起動したアプリに launch が届いた）
+    if not p.wait_for(["launcher "], 30, resend="ver", every=0.5):
+        sys.exit("リセットの後に ver が答えません（自動起動に入ったかもしれません）")
     rows, nets = [], []
     for i in range(1, a.n + 1):
         ok, ms, kind, net = one_round(p, a, i)
@@ -305,7 +304,7 @@ def main():
         if not back_to_os(p, a):
             # 戻れない（詰まった）: 読むだけのリセット → 開き直す
             if a.no_reset:
-                rows[-1] = (False, ms, "no_ver", net)
+                rows.append((False, 0, "no_ver", None))
                 print("[launchloop] OS へ戻れません（--no-reset のため打ち切り）")
                 break
             p.close()
@@ -314,11 +313,14 @@ def main():
             p = Port(a.port)
             if not p.s:
                 break
-            if not p.wait_for(["launcher "], 25, resend="ver", every=3):
-                rows[-1] = (False, ms, "no_ver", net)
+            if not p.wait_for(["launcher "], 30, resend="ver", every=0.5):
+                rows.append((False, 0, "no_ver", None))   # 前の回の成功は消さない
                 print("[launchloop] リセットしても ver が答えません。打ち切り")
                 break
     p.close()
+    if a.log:
+        with open(a.log, "w") as f:
+            f.write(p.out)
     summarize(rows, nets, a)
     return 0 if all(r[0] for r in rows) else 1
 
