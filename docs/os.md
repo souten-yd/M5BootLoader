@@ -60,13 +60,17 @@ StopWatch（2026-12-12）。速さが揃ったのは内蔵 RAM の直しの後�
 - 形はランチャーの SD と同じ: `/apps/<id>/app.elf` と `app.json`（`{"name","version","sha256",…}`。sha256 は app.elf のもの・`sdcat.h` の形）。素材は `/apps/<id>/data/`（アプリが自分で読む）。
 - **CoreS3 は SD が主**: 目録から入れるとき、SD があれば SD へ、無ければ本体の FAT へ。SD のアプリは**そのまま SD から起動**する（本体へ写さない）。同じ id が両方にあれば新しい版、同じ版なら SD。
 - **StopWatch は本体の FAT だけ**（SD が無い）。
-- 起動は置き場から PSRAM（4 バイト境界）へ全部読み、sha256 を照合してから再配置する。
+- 起動は置き場から PSRAM（4 バイト境界）へ全部読み、sha256 を照合してから再配置する。**sha256（16 進 64 桁）の無い app.json は起動しない**・大きさ 0 は置かない（2026-12-19）。
+- 本体の FAT のマウントに失敗しても、**区画の先頭が全部 0xFF（一度も作られていない）のとき以外は作り直さない**（`src/ffatopen.h`。起動の経路は空でも作り直さない）。
 
 ### 2.3 起動の流れ（`os/elfrun.*`・`src/main.cpp` の `osLaunch`・`osRunEarly`）
 
 1. 一覧で「起動」→ `osLaunch(id, 置き場)`: 台帳（最後に使ったアプリ `lastid`・`lastwh`）を書き、`cdenv` を書き（`envstore::publish`。アプリの素材の道はこれで決まる）、`elfrun::request` が NVS に `osreq` を書いて再起動する。
    - **RTC_NOINIT のメモリは esp_restart の後に残らなかった**（S3・実測）。要求は NVS に置く。
 2. OS の `setup()` の最初で `elfrun::take` が要求を受け取り（1 回きりで消す）、ELF を読み込む。本体の FAT は閉じ、SD はバスを手放してから（アプリが自分で開く）、`esp_ota_mark_app_valid_cancel_rollback` を呼んで、**呼んだ loop のタスク（16KB・`SET_LOOP_TASK_STACK_SIZE`）でそのまま** `app_main(argc, argv)` を呼ぶ。
+   - 再配置が済むと、`elfrun::run` が ELF の元の像（PSRAM）を返してから `app_main` を呼ぶ（再配置は像を `text`・`data` へ写すだけで、あとから像を指す物が残らない。`lib/elf_loader` で確認）。
+   - `app_main` に入って 20 秒たつと、OS が起動の確認の印（`cdlaunch` の `ok = try`）を書く（`esp_timer`。shim の `launcher::confirm()` を呼ばないアプリでも自動起動が止まらない。呼んでも同じ値）。
+   - **Net（目録からその場で起動）**: 要求が `where=2` のとき、手順 2 の前に Wi-Fi → 取得 → sha256 照合 →（置き場へ写し）を行う。詳細は [streaming.md 4.2](streaming.md)。
 3. アプリが戻れば `stay` を付けて再起動（一覧に留まる）。落ちれば reset の理由で「失敗」と出し、自動起動しない。
 4. 自動起動（設定 › 自動起動）: 前回のアプリを、1.5 秒の待ちの後に同じ流れで起動する（SD のアプリも）。
 
@@ -172,6 +176,8 @@ python3 tools/os_install.py --board stopwatch --port /dev/ttyACM0 --mac <MAC> --
 | `ver` | 版・reset の理由・内蔵 RAM・直前のアプリの記録（`last=`） |
 | `apps` | 置き場の ELF（`flash|sd id 版 大きさ sha256`） |
 | `launch <id> [sd|flash]` | 起動（既定は SD にあれば SD） |
+| `launch <id> net [keep\|cut]` | 目録をその場で取り、置き場に書かずに ELF を取って起動（Wi-Fi は keep=つないだまま・cut=切って渡す。省くと設定の既定）。シリアルに `[os] net wifi=…ms get=…ms bytes=… sha=ok cache=…` |
+| `netopt [keep=0\|1] [cache=0\|1]` | その場起動の設定（Wi-Fi をつないだまま渡す・置き場への写し。既定はどちらも 1）。`OK netopt keep= cache=` |
 | `rescan` | 置き場を読み直す |
 | `ls`・`put`・`get`・`sha`・`rm`・`mkdir` | ファイル（`tools/sdctl.py`）。CoreS3 は SD、`/ffat/…` は本体の FAT。StopWatch は全部が本体 |
 | `save list` | 同期の対象になりうるアプリごと: `save <id> sync= keys= bytes= sha= prev=<rev>:<sha16> copy=`（`END last=` に台帳 `ossy`） |
