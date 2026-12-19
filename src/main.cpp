@@ -152,6 +152,10 @@ struct SyncCtx {
 int bootTarget = -1;    // 「戻れないアプリです」の確認の対象（slots の番号）
 int pendingBoot = -1;   // 入れた直後に「この版で起動」できる区画の開始位置（-1 = なし）
 String resultTitle, resultLine;
+#if defined(M5OS)
+String pendingBootId;                                     // M5OS: 入れた直後に「今すぐ起動」するアプリの id と置き場（SD に入れたアプリは区画の台帳に無い）
+appstore::Where pendingBootWhere = appstore::Where::Flash;
+#endif
 bool resultOk = true;
 std::vector<std::string> resultBody;
 bool failedBoot = false;      // 前の起動が確認できなかった・異常終了した
@@ -1714,6 +1718,8 @@ void runInstall(const InstallReq &q) {
   pendingBoot = (int)osKey(id);
   go(Screen::Result);
 }
+  pendingBootId = id;
+  pendingBootWhere = w;   // 入れた置き場（Flash / SD）で起動する。区画の台帳（slotByOff）は SD のアプリを知らない
 #else
 void runInstall(const InstallReq &q) {
   const String &id = q.id;
@@ -2878,6 +2884,9 @@ void dispatch(int id) {
     }
     case R_BOOT: if (pendingBoot >= 0) { int k = slotByOff(pendingBoot); if (k >= 0) launchSlot(k); } break;
     default: break;
+#if defined(M5OS)
+    case R_BOOT: if (pendingBoot >= 0 && pendingBootId.length()) osLaunch(pendingBootId, pendingBootWhere); break;
+#else
   }
 }
 
