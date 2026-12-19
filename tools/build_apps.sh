@@ -35,8 +35,8 @@ case $app in
     (cd "$src" && python3 -c "import sys; sys.path.insert(0,'tools'); from pack_assets import pack; pack()")
     run -D APP_BOARD_$U=1 -D APP_LAUNCHER=1 -D CORE_DEBUG_LEVEL=1 -I "$src/include" -I "$src/src" -I "$src/shim" \
       apps/chaosdiving/entry.cpp "$src/src/main.cpp";;
-  companion)   # env m5-stopwatch-launcher（StopWatch だけ）。埋め込みの絵の束は .incbin で自分に持つ。0.6.0 から自分の AP・設定ページ・OTA を持たない（OS のライブラリだけで足りる）
-    [ "$dev" = stopwatch ] || { echo "companion は stopwatch だけ"; exit 2; }
+  companion)   # StopWatch・CoreS3。埋め込みの絵の束は .incbin で自分に持つ。0.6.0 から自分の AP・設定ページ・OTA を持たない（OS のライブラリだけで足りる）
+    cf=(); [ "$dev" = cores3 ] && cf=(-D BOARD_CORES3=1)   # 機種の違いはコンパニオンの src/Board.h（2026-12-20 両機種）
     ver=$(grep -o 'FW_VERSION=[^ ]*' "$src/platformio.ini" | head -1 | sed 's/FW_VERSION=//; s/\\"/"/g')
     mkdir -p "$out/gen"; packs=$out/gen/companion-packs.c
     { echo '__asm__(".section .rodata\n.balign 4\n"'
@@ -45,7 +45,7 @@ case $app in
         echo "\".incbin \\\"$src/assets/companions/$n/$n.pack\\\"\n\""
         echo "\".global _binary_assets_companions_${n}_${n}_pack_end\n_binary_assets_companions_${n}_${n}_pack_end:\n.byte 0\n.balign 4\n\""
       done; echo '".previous\n");'; } > "$packs"
-    run -D "FW_VERSION=$ver" -D CORE_DEBUG_LEVEL=1 -I "$src/src" -I "$src/shim" \
+    run -D "FW_VERSION=$ver" -D CORE_DEBUG_LEVEL=1 "${cf[@]}" -I "$src/src" -I "$src/shim" \
       apps/companion/entry.cpp "$src"/src/*.cpp "$packs";;
   *) echo "知らないアプリ: $app"; exit 2;;
 esac
