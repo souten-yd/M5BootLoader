@@ -45,14 +45,14 @@ def reset_device(port, wait_open=True):
     """読むだけの操作でリセットする（AGENTS.md 2 章 5）。by-id の口は十数秒消えるので、出るまで待って、出てから 15 秒置く"""
     with tempfile.TemporaryDirectory() as d:
         out = os.path.join(d, "x.bin")
-        subprocess.run([ESPTOOL, "--port", port, "--after", "hard_reset", "read_flash", "0x8000", "0x20", out],
+        # watchdog のリセットは USB ごと戻す。RTS（hard_reset）では、起動の途中に書いて止まった入力が CoreS3 で解けない（AGENTS.md 2 章 5）
+        subprocess.run([ESPTOOL, "--port", port, "--after", "watchdog_reset", "read_flash", "0x8000", "0x20", out],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
     if wait_open:
-        time.sleep(2)
+        time.sleep(1)
         end = time.time() + 40
         while not os.path.exists(port) and time.time() < end:
-            time.sleep(0.5)
-        time.sleep(15)
+            time.sleep(0.2)
 
 
 class Port:
@@ -114,6 +114,16 @@ class Port:
                 last = time.time()
             elif time.time() - last > gap:
                 return
+
+    def first_line(self, sec=20):
+        """書かずに読み、機器が最初の行を出すまで待つ（それより前に書くと入力が止まる。AGENTS.md 2 章 5）"""
+        end = time.time() + sec
+        n = len(self.out)
+        while time.time() < end:
+            self.pump(0.1)
+            if "\n" in self.out[n:]:
+                return True
+        return False
 
     def wait_for(self, pats, sec, resend=None, every=3.0):
         """pats のどれかが新しい出力に出るまで待つ。resend があれば every 秒ごとに送る。出た位置の文字列（出なければ None）"""
@@ -290,6 +300,7 @@ def main():
     if not p.s:
         sys.exit("口を開けません: " + a.port)
     # リセットの後は、前回のアプリの自動起動（USB リセットのときは 10 秒の待ち）が始まる前に入力して OS の一覧に留める（2026-12-19。3 秒ごとでは間に合わず、自動起動したアプリに launch が届いた）
+    p.first_line()
     if not p.wait_for(["launcher "], 30, resend="ver", every=0.5):
         sys.exit("リセットの後に ver が答えません（自動起動に入ったかもしれません）")
     rows, nets = [], []
@@ -313,6 +324,7 @@ def main():
             p = Port(a.port)
             if not p.s:
                 break
+            p.first_line()
             if not p.wait_for(["launcher "], 30, resend="ver", every=0.5):
                 rows.append((False, 0, "no_ver", None))   # 前の回の成功は消さない
                 print("[launchloop] リセットしても ver が答えません。打ち切り")
