@@ -3475,6 +3475,7 @@ void osRunEarly(const elfrun::Req &rq) {
   uint32_t tStart = millis();   // OS の app が始まってからの時間（ブートローダーの分は入らない）
   Serial.begin(115200);
   WiFi.persistent(false);   // アプリも OS の WiFi を使う: Wi-Fi の部品が NVS へ設定を書かないようにする（nvstidy.h）
+  ffatopen::g_allowFormat = false;   // 起動の経路では置き場を作り直さない（空でも。一覧の画面の最初の走査で作る）
   appstore::Where w = (appstore::Where)rq.where;
 #if defined(BOARD_CORES3)
   if (w == appstore::Where::Sd) sdstore::g_fast = true;   // 画面を使う前なので SD を速い時計で開く（sdstore.h）
@@ -3542,7 +3543,7 @@ void setup() {
 #if defined(M5OS)
   {
     elfrun::Req rq;
-    if (elfrun::take(rq)) { osReqSeen = true; osRunEarly(rq); }   // アプリを実行したら戻らない（終われば再起動）。失敗したら一覧へ
+    if (elfrun::take(rq)) { osReqSeen = true; osRunEarly(rq); ffatopen::g_allowFormat = true; }   // アプリを実行したら戻らない（終われば再起動）。失敗したら一覧へ
   }
 #endif
 #if defined(M5OS)

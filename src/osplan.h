@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstddef>
 #include <string>
 
 namespace osplan {
@@ -22,6 +23,14 @@ inline std::string lowerSha(std::string s) {
   for (char &c : s)
     if (c >= 'A' && c <= 'F') c = (char)(c - 'A' + 'a');
   return s;
+}
+
+// 区画の先頭が全部 0xFF（一度も作られていない・消されたまま）か。FAT を作り直してよいかの判断に使う（src/ffatopen.h）
+inline bool allFF(const uint8_t *p, size_t n) {
+  if (!p || n == 0) return false;
+  for (size_t i = 0; i < n; i++)
+    if (p[i] != 0xFF) return false;
+  return true;
 }
 
 // ELF の取得の全体の締め切り（ミリ秒）。30 秒 + 1MB あたり 20 秒（切り上げ）。遅い Wi-Fi でも進んでいる間は待ち、止まった取得は打ち切る

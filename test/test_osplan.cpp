@@ -18,6 +18,16 @@ int main() {
   CHECK(!validSha256(std::string(63, 'a') + "g"));
   CHECK(lowerSha(sha) == "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
 
+  SECTION("区画が空か（FAT を作り直してよいか）");
+  {
+    uint8_t blank[64], used[64];
+    for (int i = 0; i < 64; i++) { blank[i] = 0xFF; used[i] = 0xFF; }
+    used[63] = 0xEB;
+    CHECK(allFF(blank, 64));
+    CHECK(!allFF(used, 64));
+    CHECK(!allFF(blank, 0) && !allFF(nullptr, 64));   // 読めなかったときは「空」と見なさない（作り直さない）
+  }
+
   SECTION("締め切り");
   CHECK(deadlineMs(0) == 30000);
   CHECK(deadlineMs(1) == 50000);

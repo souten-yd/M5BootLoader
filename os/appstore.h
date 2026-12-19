@@ -10,6 +10,7 @@
 #include <FS.h>
 #include <mbedtls/sha256.h>
 #include <vector>
+#include "../src/ffatopen.h"
 #include "../src/osplan.h"
 #include "../src/sdcat.h"
 #include "../src/strings.h"
@@ -36,10 +37,11 @@ inline std::string elfPath(const std::string &id) { return "/apps/" + id + "/app
 inline std::string jsonPath(const std::string &id) { return sdcat::jsonPath(id); }
 
 inline bool g_flash = false;
-// 本体の置き場（ffat）を開く。初めて（中身が無い）なら作り直す（format）。OS の最初の起動で 10 秒ほどかかる
+// 本体の置き場（ffat）を開く。作り直す（format）のは、区画が空（先頭が全部 0xFF）で、作り直してよい経路のときだけ（src/ffatopen.h）。
+// 空の区画の作り直しは OS の最初の起動で 10 秒ほどかかる。起動の経路（osRunEarly）は ffatopen::g_allowFormat=false にして作り直さない
 inline bool flashBegin() {
   if (g_flash) return true;
-  g_flash = FFat.begin(true, "/ffat", 8, "ffat");
+  g_flash = ffatopen::mount();
   if (g_flash && !FFat.exists("/apps")) FFat.mkdir("/apps");
   return g_flash;
 }
