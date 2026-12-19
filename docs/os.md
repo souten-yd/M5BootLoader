@@ -186,6 +186,8 @@ python3 tools/os_install.py --board stopwatch --port /dev/ttyACM0 --mac <MAC> --
 | `save import <id> [prev]` | `/saves/<id>.cdsv`（`prev` なら `.prev`）を検査して NVS へ書き戻す。失敗は元へ戻す。前回の記録は変えない（次の同期で ControlDeck へ送られる） |
 | `prov`・`touchcal`・`sdsync` ほか | ランチャーと同じ |
 
+起動をくり返して成功率と時間（中央値・最大）・失敗の種類を表にする道具: `tools/launchloop.py --port <口> --app <id> [--where flash|sd|net] --n 20 --ready "<返事>" --ready-cmd "<命令>" --hold 10 --back "t back"`（手順は `--help`）。
+
 ## 9. まだのこと
 
 - ControlDeck の目録に `elf` と OS の配信（`kind=m5os`）を足す。各アプリの CI で `*-stopwatch.elf`・`*-cores3.elf` を Release に添える。
