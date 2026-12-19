@@ -5,6 +5,7 @@
 #include "strings.h"
 #include "../shim/launcher_wifi.h"
 #include <HTTPClient.h>
+#include <Preferences.h>
 #include <WiFi.h>
 #ifndef LAUNCHER_NO_TLS
 #include <WiFiClientSecure.h>
@@ -44,10 +45,55 @@ String detailOf(const String &body, int code) {
 }
 }  // namespace
 
+namespace {
+// 前につながった接続先（NVS cdwfast: ssid・ch・bssid。shim/launcher_assets.h の HttpSource::online() と同じ記録）。パスワードは書かない
+bool fastRecord(const String &ssid, uint8_t &ch, uint8_t bssid[6]) {
+  Preferences fp;
+  String fs;
+  ch = 0;
+  if (fp.begin("cdwfast", true)) {
+    fs = fp.getString("ssid", "");
+    ch = fp.getUChar("ch", 0);
+    if (fp.getBytes("bssid", bssid, 6) != 6) ch = 0;
+    fp.end();
+  }
+  return ch && fs.length() && fs == ssid;
+}
+void fastClear() { Preferences fp; if (fp.begin("cdwfast", false)) { fp.clear(); fp.end(); } }
+// つながった接続先がプライマリなら覚える（同じ値なら書かない。NVS の書き込みを増やさない）
+void fastSave(const Cfg &c) {
+  if (WiFi.SSID() != c.ssid) return;
+  const uint8_t *b = WiFi.BSSID();
+  uint8_t ch = (uint8_t)WiFi.channel();
+  if (!b) return;
+  uint8_t oldB[6] = {};
+  uint8_t oldCh = 0;
+  if (fastRecord(c.ssid, oldCh, oldB) && oldCh == ch && !memcmp(oldB, b, 6)) return;
+  Preferences fp;
+  if (fp.begin("cdwfast", false)) { fp.putString("ssid", WiFi.SSID()); fp.putUChar("ch", ch); fp.putBytes("bssid", b, 6); fp.end(); }
+}
+}  // namespace
+
 bool wifiConnect(const Cfg &c, uint32_t timeoutMs) {
   if (WiFi.status() == WL_CONNECTED) return true;
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);   // 大きな受信を安定させる。使い終わったら wifiOff
+  // 近道: 前につながったプライマリのチャンネルと BSSID へ直接つなぐ（全チャンネルのスキャンを飛ばす。StopWatch で 7.2 秒 → 1 秒ほど）。
+  // 4 秒でつながらなければ記録を消して、下のふつうの探し方へ（親機のチャンネルが変わったなど）。予備（ssid2）の記録では近道しない
+  {
+    uint8_t fch = 0, fb[6] = {};
+    if (fastRecord(c.ssid, fch, fb)) {
+      WiFi.setScanMethod(WIFI_FAST_SCAN);
+      WiFi.begin(c.ssid.c_str(), c.pass.c_str(), fch, fb);
+      uint32_t t0 = millis();
+      while (WiFi.status() != WL_CONNECTED && millis() - t0 < 4000) delay(20);
+      if (WiFi.status() == WL_CONNECTED) { Serial.printf("wifi: fast %lums\n", (unsigned long)(millis() - t0)); return true; }
+      Serial.println("wifi: fast failed");
+      fastClear();
+      WiFi.disconnect(false, false);
+      delay(100);
+    }
+  }
   // 同じ名前の AP が複数あるとき（初期名の SSID・中継器・メッシュ）、既定の速いスキャンは最初に見つけた AP につなぎ、
   // 弱い方を選ぶと鍵の交換が時間切れ（reason 15）になる（2026-12-06 StopWatch）。全チャンネルを調べて最も強い AP へ。
   WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
@@ -67,6 +113,7 @@ bool wifiConnect(const Cfg &c, uint32_t timeoutMs) {
     return WiFi.status() == WL_CONNECTED;
   });
   if (used >= 0) Serial.printf("wifi: %s\n", used == launcher::wifi::Secondary ? "secondary" : "primary");   // SSID・パスワードは出さない
+  if (used >= 0) fastSave(c);   // 次の近道のために覚える（プライマリのときだけ）
   return used >= 0;
 }
 
@@ -118,6 +165,7 @@ int fetchApps(const Cfg &c, std::vector<App> &out, String &error, CatalogInfo *i
     a.elfSize = o["elf"]["size"] | 0;
     a.size = o["size"] | 0;
 #if defined(M5OS)
+    a.stack = o["stack"] | 0;
     a.netKeep = o["net_keep"].is<bool>() ? (o["net_keep"].as<bool>() ? 1 : 0) : -1;
     // ELF の sha256 は必須（16 進 64 桁）・大きさも 0 を通さない。欠けた物は入れない（2026-12-19）
     if (a.elfUrl.length() && (!osplan::validSha256(a.elfSha256.c_str()) || a.elfSize == 0)) a.elfBad = true;
