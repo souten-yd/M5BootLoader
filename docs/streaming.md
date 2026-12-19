@@ -71,6 +71,8 @@
     3. PSRAM の 4 バイト境界の受け皿（size ちょうど）へ sha256 を数えながら取る。全体の締め切り 30 秒 + 1MB あたり 20 秒（osplan::deadlineMs）。途中で切れたら 1 回だけやり直す
     4. sha256 が合ったときだけ次へ（要求に 16 進 64 桁の sha256 と size が無い物は、再起動後の take() が捨てる）
     5. 置き場へ写しを書く（既定は入・メニュー「その場起動の写し」か USB の netopt cache=0|1 で切る）。CoreS3 は SD があれば SD、無ければ本体の FAT。空きが ELF + 256KB 無ければ書かない。書けなくても起動は続ける。次回から置き場から起動できる
+       同じ sha の写しがもうあれば書かない（cache=same(…)）。app.json は今の中身を引き継いで、目録から来た項目だけを上書きする（appstore::mergeJson。目録から入れる道も同じ）
+    5'. スタック: 目録の stack が 0 なら置き場の app.json の stack（記録 `[os] net stack=<使う値>（目録 <目録の値>）`）
     6. Wi-Fi: 既定は「つないだまま」渡す（アプリが素材を取り寄せるときの接続待ちを省く）。keep=0（USB の launch … cut・目録の net_keep:false・netopt keep=0）なら切って渡す（アプリの内蔵 RAM を増やす）。優先順は launch の指定 > 目録の net_keep > netopt の設定 > 既定（つないだまま）
     7. elfrun::run（再配置の後に像の PSRAM を返す → app_main）
  → 失敗（Wi-Fi・取得・照合）は osRunErr に入れて一覧の結果の画面へ
@@ -79,6 +81,10 @@
 - シリアルの記録（段ごとの時間）: `[os] net wifi=…ms get=…ms bytes=… sha=ok cache=<off|nospace|stored(sd|flash)|fail:…> store=…ms wifi_kept=0|1`。失敗は `cache=err:<理由>`。
 - **先に PSRAM へ取りきってから実行する**ので、取る途中で切れても置き場は壊れない（写しは .part へ書き、sha256 が合ってから改名する `appstore::Writer`）。像の上限は 6MB（`appstore::kMaxElf`）。
 - 2 回目からは置き場にあるので、通常の「起動」で動く。
+- 目録の ELF には機種印 `M5OS-APP:1|<id>|<機種>|` が要る（ControlDeck の elf_assets.validate が、読み込み専用の領域にちょうど 1 つあるかを照合する）。`tools/build_apps.sh` が `elfapp.py --app-id` で全アプリに入れる。目録の `stack`・`save` は ControlDeck PR #1153（2026-12-19）から出る。
+
+- 実機の成功率と起動の時間は [perf-checklist.md 28 章](perf-checklist.md) に記録する。
+- 起動の確認の印: アプリを 12 秒で止めると次の起動で「確認できず」（failed=1）、23 秒動かすと OS が印を書く（ChaosDiving が自分で書く 30 秒より前）。
 - 今の「目録から入れる」（入れてから「今すぐ起動／あとで」を聞く）は残す。「今すぐ起動」は入れた置き場（Flash/SD）と id で起動する。
 - 測ること（実機）: `tools/launchloop.py --where net` で成功率と起動時間（中央値・最大）を、`--where flash|sd` と比べる。Wi-Fi の keep と cut の内蔵 RAM の差は、アプリの起動の後の `[os] run … internal=` と `perf` で比べる。
 
