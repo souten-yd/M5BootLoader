@@ -126,7 +126,14 @@ int fetchApps(const Cfg &c, std::vector<App> &out, String &error, CatalogInfo *i
   out.clear();
   if (info) *info = CatalogInfo();
   HTTPClient http;
-  if (!beginHttp(http, withBoard(api(c, "/apps")))) {
+#if defined(M5OS)
+  // M5OS は ELF だけを使う。kind=m5os で ELF の版・大きさ・sha を正本にした目録を取る（旧い問い合わせでは、
+  // 旧ランチャーの bin と同じ版の ELF しか付かず、bin の無い・版の違うアプリは その場で起動 できなかった）
+  const String appsUrl = withBoard(api(c, "/apps")) + "&kind=m5os";
+#else
+  const String appsUrl = withBoard(api(c, "/apps"));
+#endif
+  if (!beginHttp(http, appsUrl)) {
     error = "アドレスが正しくありません";
     return -1;
   }

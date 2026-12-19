@@ -82,6 +82,7 @@
 - **先に PSRAM へ取りきってから実行する**ので、取る途中で切れても置き場は壊れない（写しは .part へ書き、sha256 が合ってから改名する `appstore::Writer`）。像の上限は 6MB（`appstore::kMaxElf`）。
 - 2 回目からは置き場にあるので、通常の「起動」で動く。
 - 目録の ELF には機種印 `M5OS-APP:1|<id>|<機種>|` が要る（ControlDeck の elf_assets.validate が、読み込み専用の領域にちょうど 1 つあるかを照合する）。`tools/build_apps.sh` が `elfapp.py --app-id` で全アプリに入れる。目録の `stack`・`save` は ControlDeck PR #1153（2026-12-19）から出る。
+- 目録は `/apps?board=<機種>&kind=m5os` で取る（`ctl::fetchApps`・M5OS のときだけ）。`kind` を付けない旧い問い合わせでは、ControlDeck は旧ランチャーの bin と**同じ版**の ELF しか付けないため、bin の版が古いアプリ（コンパニオン: bin 0.5.2・ELF 0.6.0）や bin の無いアプリは「配信の ELF の情報が不正です」で その場で起動 できなかった（2026-12-19。StopWatch のコンパニオンを目録から起動 6/6・Wi-Fi つないだまま／切って・2 回目からは同じ sha で書かずに 6〜9 秒）。
 
 - 実機の成功率と起動の時間は [perf-checklist.md 28 章](perf-checklist.md) に記録する。
 - 起動の確認の印: アプリを 12 秒で止めると次の起動で「確認できず」（failed=1）、23 秒動かすと OS が印を書く（ChaosDiving が自分で書く 30 秒より前）。
