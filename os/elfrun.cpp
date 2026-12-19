@@ -64,16 +64,18 @@ void stopConfirmTimer() {
 }
 }  // namespace
 
-// 要求は NVS（cdlaunch の osreq = "<where>|<id>"）に置く。RTC_NOINIT のメモリは esp_restart の後に残らなかった（2026-12-12 StopWatch 実機）
-void request(const char *id, uint8_t where) {
+// 要求は NVS（cdlaunch の osreq。形は src/osplan.h）に置く。RTC_NOINIT のメモリは esp_restart の後に残らなかった（2026-12-12 StopWatch 実機）
+[[noreturn]] static void putReq(const String &v) {
   Preferences p;
   if (p.begin("cdlaunch", false)) {
-    p.putString("osreq", String((int)where) + "|" + id);
+    p.putString("osreq", v);
     p.putULong64("osrt", esp_rtc_get_time_us());   // 再起動の直前の RTC の時刻（起動にかかった時間を測る。main.cpp の osRunEarly）
     p.end();
   }
   fastRestart();
 }
+void request(const char *id, uint8_t where) { putReq(String((int)where) + "|" + id); }
+void requestNet(const osplan::NetReq &n) { putReq(osplan::encodeNet(n).c_str()); }
 
 // 速い再起動: 1ms の deep sleep から起きる。ブートローダーは deep sleep から起きるときだけ像の検査（4MB の sha256）を飛ばすので
 // （sdkconfig の BOOTLOADER_SKIP_VALIDATE_IN_DEEP_SLEEP=1）、esp_restart より約 1.4 秒速い（2026-12-12 CoreS3 実測 boot=1536ms）
@@ -89,11 +91,10 @@ bool take(Req &out) {
   String v = p.isKey("osreq") ? p.getString("osreq", "") : String("");
   if (v.length()) p.remove("osreq");   // 1 回きり（実行中に落ちても、次の起動は一覧）
   p.end();
-  int bar = v.indexOf('|');
-  if (bar <= 0 || bar + 1 >= (int)v.length()) return false;
   out = Req();
-  out.where = (uint8_t)v.substring(0, bar).toInt();
-  strncpy(out.id, v.substring(bar + 1).c_str(), sizeof(out.id) - 1);
+  std::string id;
+  if (!osplan::decode(v.c_str(), out.where, id, &out.net)) return false;   // 壊れた要求・sha256 の無い Net は実行しない
+  strncpy(out.id, id.c_str(), sizeof(out.id) - 1);
   return true;
 }
 

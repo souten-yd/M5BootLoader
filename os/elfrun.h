@@ -4,12 +4,14 @@
 // アプリが戻る・launcher::back()・リセット → 再起動して OS の一覧へ（要求は take() で消えているので、落ちても繰り返さない）。
 #pragma once
 #include <Arduino.h>
+#include "../src/osplan.h"
 
 namespace elfrun {
 
 struct Req {
   char id[24] = {};
-  uint8_t where = 0;   // appstore::Where
+  uint8_t where = 0;   // appstore::Where（0=Flash・1=SD）。osplan::kNet（2）なら置き場に無く、net の url から取る（目録からその場で起動）
+  osplan::NetReq net;  // where == kNet のときだけ
 };
 
 // 次の起動でアプリを実行する要求を残して再起動する
@@ -17,6 +19,8 @@ struct Req {
 [[noreturn]] void fastRestart();
 
 void request(const char *id, uint8_t where);
+// 目録からその場で起動する要求（置き場に書かずに URL から取る。docs/streaming.md 4.2）
+[[noreturn]] void requestNet(const osplan::NetReq &n);
 // 起動の最初に 1 回呼ぶ。要求があれば out に入れて true（要求は消す）
 bool take(Req &out);
 

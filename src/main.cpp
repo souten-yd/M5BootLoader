@@ -121,7 +121,7 @@ int errCount = 0;
 
 M5Canvas cv(&M5.Display);
 enum class Screen { Clock, Home, Detail, Menu, Diag, Setup, Result, Confirm, ConfirmBoot, ConfirmSelf, ConfirmSync, TouchCal, TouchCalResult } screen = Screen::Clock;
-enum Bid { B_NONE, B_BOOT, B_INSTALL, B_DEL, B_BACK, B_TO_APPS, M_OPEN, M_SETUP, M_REFRESH, M_TIME, M_AUTO, M_DIAG, M_SENDDIAG, M_SDSCAN, R_BOOT, C_DELDO, C_BOOTGO, C_INFO, M_SELF, C_SELFGO, B_SYNC, C_SYNCGO, C_SYNCSKIP, M_TOUCH, C_TCSTART, C_TCRESET, C_TCSAVE, B_ROW0 = 100 };
+enum Bid { B_NONE, B_BOOT, B_INSTALL, B_DEL, B_BACK, B_TO_APPS, M_OPEN, M_SETUP, M_REFRESH, M_TIME, M_AUTO, M_DIAG, M_SENDDIAG, M_SDSCAN, R_BOOT, C_DELDO, C_BOOTGO, C_INFO, M_SELF, C_SELFGO, B_SYNC, C_SYNCGO, C_SYNCSKIP, M_TOUCH, C_TCSTART, C_TCRESET, C_TCSAVE, B_NETBOOT, M_NETCACHE, B_ROW0 = 100 };
 
 using draw::Item;
 using draw::View;
@@ -528,7 +528,8 @@ String nameOfId(const String &id) {
 
 #if defined(M5OS)
 // M5OS: 起動は「要求を残して再起動」。次の起動の最初に OS がアプリを読み込んで実行する（elfrun.h）
-[[noreturn]] void osLaunch(const String &id, appstore::Where w) {
+// 起動の前の台帳・環境の用意（置き場からも Net からも同じ）
+void osPrepareLaunch(const String &id, appstore::Where w) {
   savesyncrun::waitIdle(3000);   // 同期が途中なら最大 3 秒待つ（書き戻しの途中は打ち切らない）。docs/savesync.md 4 章
   uint32_t key = osKey(id);
   setAct(id, key);
@@ -537,9 +538,38 @@ String nameOfId(const String &id) {
   ledger::put("lastid", id);
   ledger::putU("lastwh", (uint32_t)w);
   envstore::publish(board::kHasSd ? "cores3" : "stopwatch", LAUNCHER_VERSION, board::kHasSd && sdPresent, cfg.ready(), id, cfg.url);
+}
+[[noreturn]] void osLaunch(const String &id, appstore::Where w) {
+  osPrepareLaunch(id, w);
   Serial.printf("[os] launch %s from %s\n", id.c_str(), w == appstore::Where::Sd ? "sd" : "flash");
   Serial.flush();
   elfrun::request(id.c_str(), (uint8_t)w);
+}
+// 目録からその場で起動（置き場に書かずに URL から取る）。keep: 1=Wi-Fi をつないだまま渡す・0=切って渡す・-1=目録の net_keep か設定（既定は つないだまま）。
+// 要求に不備があれば false（err に理由）。成功したら再起動して戻らない
+constexpr uint32_t kNetKeepDefault = 1;
+bool osLaunchNet(const ctl::App &a, int keep, String &err) {
+  if (!cfg.ready()) { err = tx::kErrNetCfg; return false; }
+  if (a.elfUrl.isEmpty() || a.elfBad || a.elfSize == 0 || !osplan::validSha256(a.elfSha256.c_str())) { err = tx::kErrNetBadElf; return false; }
+  osplan::NetReq n;
+  n.id = a.id.c_str();
+  n.sha = a.elfSha256.c_str();
+  n.size = (uint32_t)a.elfSize;
+  n.url = ctl::elfUrl(cfg, a).c_str();
+  n.name = a.name.c_str();
+  n.version = a.version.c_str();
+  n.color = a.color;
+  n.stack = a.stack;
+  n.keep = keep >= 0 ? keep : a.netKeep;   // 目録の印があればそれ。なければ -1（OS 側で設定の既定へ）
+  std::string chk;
+  uint8_t wh = 0;
+  osplan::NetReq back;
+  if (!osplan::decode(osplan::encodeNet(n), wh, chk, &back)) { err = tx::kErrNetBadElf; return false; }   // 往復で通らない要求は出さない（id・版が空など）
+  appstore::Where pref = board::kHasSd && sdPresent ? appstore::Where::Sd : appstore::Where::Flash;   // 写しを書くなら、ここ（OS 側で空きを見る）
+  osPrepareLaunch(a.id, pref);
+  Serial.printf("[os] launch %s from net keep=%d\n", a.id.c_str(), n.keep);
+  Serial.flush();
+  elfrun::requestNet(n);
 }
 [[noreturn]] void bootSlot(int i) { osLaunch(slots[i].id, appstore::Where::Flash); }
 #else
@@ -1052,6 +1082,12 @@ View buildView() {
       }
       if (r->sd && r->sd->description.length() && bootL2.isEmpty()) { bootL2 = r->sd->description.c_str(); }
       if (r->boot == updplan::Boot::FromSd) { bootL2 = r->act >= 0 ? tx::kBootSdUpdate : tx::kBootFromSd; bootCol = C_WARN; }
+#if defined(M5OS)
+      if (r->boot == updplan::Boot::None && r->cat && r->act < 0 && !r->sd) {   // 置き場に無い目録のアプリ: インストールせずに、取ってそのまま動かす
+        bool canNet = cfg.ready() && !r->cat->elfBad && r->cat->elfUrl.length() && r->cat->elfSize > 0;
+        v.items.push_back(mk(tx::kNetBoot, B_NETBOOT, C_GO, canNet, canNet ? String(tx::kNetBootSub) : String(tx::kWhyNotReady), C_DIM));
+      } else
+#endif
       v.items.push_back(mk(tx::kBoot, B_BOOT, C_GO, r->boot != updplan::Boot::None, bootL2, bootCol));
       // アップデートは 1 つ: 古い物だけを新しくする（区画・SD の写し・素材）。何も古くなければ押せない
       uint64_t av = board::kHasSd ? syncAvailOf(r->id) : 0;
@@ -1142,6 +1178,9 @@ View buildView() {
       v.items.push_back(mk(tx::kMenuRefresh, M_REFRESH, C_BTN, cfg.ready()));
       v.items.push_back(mk(tx::kMenuTime, M_TIME, C_BTN, cfg.wifiSet()));
       v.items.push_back(mk(cfg.autoStart ? tx::kMenuAutoOn : tx::kMenuAutoOff, M_AUTO));
+#if defined(M5OS)
+      v.items.push_back(mk(ledger::getU("netcache", 1) ? tx::kMenuNetCacheOn : tx::kMenuNetCacheOff, M_NETCACHE));
+#endif
       if (board::kHasSd) v.items.push_back(mk(tx::kMenuSdScan, M_SDSCAN));
       v.items.push_back(mk(tx::kMenuSelf, M_SELF, C_BTN, cfg.ready(),
                            !cfg.ready() ? String(tx::kWhyNotReady)
@@ -2841,6 +2880,15 @@ void dispatch(int id) {
         else if (r->act >= 0) launchSlot(r->act);
       }
       break;
+#if defined(M5OS)
+    case B_NETBOOT:
+      if (r && r->cat) {
+        String ne;
+        if (!osLaunchNet(*r->cat, -1, ne)) { setNotice(ne, true); redraw(); }   // 成功したら再起動して戻らない
+      }
+      break;
+    case M_NETCACHE: ledger::putU("netcache", ledger::getU("netcache", 1) ? 0 : 1); redraw(); break;
+#endif
     case B_SYNC: syncManual(detailId); break;
     case C_SYNCGO: syncGo(); break;
     case C_SYNCSKIP: ctl::wifiOff(); if (sy.slot < 0) sdBoot(sy.id); else launchSlot(sy.slot, false); break;
@@ -3313,12 +3361,33 @@ void serialCommand(String line) {
     refreshFree();
     if (screen == Screen::Home || screen == Screen::Detail) redraw();
     Serial.println("OK");
-  } else if (line.startsWith("launch ")) {   // launch <id> [sd|flash]（既定は SD にあれば SD）
+  } else if (line == "netopt" || line.startsWith("netopt ")) {   // netopt [keep=0|1] [cache=0|1]: その場起動の設定（Wi-Fi をつないだまま渡す・置き場への写し）
+    int k = line.indexOf("keep=");
+    if (k >= 0) ledger::putU("netkeep", line.substring(k + 5).toInt() ? 1 : 0);
+    k = line.indexOf("cache=");
+    if (k >= 0) ledger::putU("netcache", line.substring(k + 6).toInt() ? 1 : 0);
+    Serial.printf("OK netopt keep=%u cache=%u\n", (unsigned)ledger::getU("netkeep", kNetKeepDefault), (unsigned)ledger::getU("netcache", 1));
+  } else if (line.startsWith("launch ")) {   // launch <id> [sd|flash|net [keep|cut]]（既定は SD にあれば SD）
     String a = line.substring(7);
     a.trim();
     int sp = a.indexOf(' ');
     String id = sp > 0 ? a.substring(0, sp) : a;
     String wh = sp > 0 ? a.substring(sp + 1) : String("");
+    if (wh == "net" || wh.startsWith("net ")) {   // launch <id> net [keep|cut]: 目録をその場で取り、置き場に書かずに ELF を取って起動する（実機の試し用）
+      int keep = wh.endsWith(" keep") ? 1 : (wh.endsWith(" cut") ? 0 : -1);
+      String ne;
+      std::vector<ctl::App> cat;
+      ctl::CatalogInfo ci;
+      bool ok = cfg.ready() && connectWifi();
+      int n = ok ? ctl::fetchApps(cfg, cat, ne, &ci) : -1;
+      if (!ok || n < 0) { ctl::wifiOff(); Serial.println(String("ERR catalog ") + (ne.length() ? ne : noticeErr)); return; }
+      const ctl::App *ca = nullptr;
+      for (auto &x : cat) if (x.id == id) ca = &x;
+      if (!ca) { ctl::wifiOff(); Serial.println("ERR not in catalog"); return; }
+      ctl::wifiOff();   // 起動した先の OS が前回の AP（cdwfast）で速くつなぐ
+      if (!osLaunchNet(*ca, keep, ne)) { Serial.println(String("ERR ") + ne); return; }
+      return;
+    }
     std::vector<appstore::App> v;
     bool sdOk;
     appstore::scanAll(v, sdOk);
@@ -3486,47 +3555,170 @@ bool osWantAuto(String &id, appstore::Where &w, bool stayFlag) {
     if (a.id == id.c_str()) return true;
   return false;
 }
-void osRunEarly(const elfrun::Req &rq) {
-  uint32_t tStart = millis();   // OS の app が始まってからの時間（ブートローダーの分は入らない）
-  Serial.begin(115200);
-  WiFi.persistent(false);   // アプリも OS の WiFi を使う: Wi-Fi の部品が NVS へ設定を書かないようにする（nvstidy.h）
-  ffatopen::g_allowFormat = false;   // 起動の経路では置き場を作り直さない（空でも。一覧の画面の最初の走査で作る）
-  appstore::Where w = (appstore::Where)rq.where;
-#if defined(BOARD_CORES3)
-  if (w == appstore::Where::Sd) sdstore::g_fast = true;   // 画面を使う前なので SD を速い時計で開く（sdstore.h）
-#endif
-  appstore::App one;
-  bool found = appstore::findOne(w, rq.id, one);
-  uint32_t tScan = millis();
-  const appstore::App *a = found ? &one : nullptr;
-  if (!a) { osRunErr = String(rq.id) + " が置き場にありません"; return; }
-  uint8_t *buf = nullptr;
-  size_t len = 0;
-  uint32_t t0 = millis();
-  String err = appstore::load(*a, buf, len);
-#if defined(BOARD_CORES3)
-  if (!err.isEmpty() && sdstore::g_fast) {   // 速い時計で読めなかった（sha256 の不一致など）: 20MHz で読み直す
-    Serial.printf("[os] SD 40MHz で失敗（%s）。20MHz で読み直す\n", err.c_str());
-    SD.end();
-    sdstore::g_fast = false;
-    sdstore::g_open = false;
-    err = appstore::load(*a, buf, len);
-  }
-#endif
-  if (!err.isEmpty()) { osRunErr = err; return; }
-  uint32_t loadMs = millis() - t0;
-  if (w == appstore::Where::Flash) {   // 本体の FAT を閉じる（その作業領域の内蔵 RAM をアプリへ返す。アプリが要れば自分で開く）
+// 本体の FAT と SD を閉じる（開いていれば）。その作業領域の内蔵 RAM をアプリへ返す・SD のバスを手放す（アプリが自分で SPI と SD を開く。画面と同じバス）
+void osCloseStores() {
+  if (appstore::g_flash) {
     FFat.end();
     appstore::g_flash = false;
   }
 #if defined(BOARD_CORES3)
-  if (w == appstore::Where::Sd) {   // SD のバスを手放す（アプリが自分で SPI と SD を開く。画面と同じバス）
+  if (sdstore::g_tried) {
     SD.end();
     SPI.end();
     sdstore::g_open = false;
     sdstore::g_tried = false;
   }
 #endif
+}
+
+// ---- 目録からその場で起動（Net）。取る→照合→写し→Wi-Fi の扱い。docs/streaming.md 4.2
+struct NetRecv {
+  uint8_t *buf;
+  size_t cap, n;
+  mbedtls_sha256_context sha;
+  bool over;
+};
+bool netSink(const uint8_t *d, size_t n, void *u) {
+  NetRecv *r = (NetRecv *)u;
+  if (r->n + n > r->cap) { r->over = true; return false; }   // 宣言の大きさを超える分は受けない
+  memcpy(r->buf + r->n, d, n);
+  mbedtls_sha256_update(&r->sha, d, n);
+  r->n += n;
+  return true;
+}
+// 成功で空。buf（PSRAM・4 バイト境界・size ちょうど）に照合済みの ELF が入る。失敗では buf は nullptr
+String osNetFetch(const osplan::NetReq &q, uint8_t *&buf, uint32_t &wifiMs, uint32_t &getMs, String &cacheNote) {
+  buf = nullptr;
+  wifiMs = getMs = 0;
+  cacheNote = "off";
+  store::load(cfg);   // Wi-Fi・ControlDeck の住所・鍵（setup() の後半より前に読む。NVS だけで足りる）
+  if (!cfg.wifiSet()) return tx::kErrNetCfg;
+  uint32_t t = millis();
+  bool wok = ctl::wifiConnect(cfg, 20000);   // 前回の AP（cdwfast）があれば速く、駄目なら通常の探し方。つながると次のために cdwfast を書く
+  wifiMs = millis() - t;
+  if (!wok) { ctl::wifiOff(); return tx::kErrNetWifi; }
+  uint8_t *b = (uint8_t *)heap_caps_aligned_alloc(4, q.size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!b) { ctl::wifiOff(); return tx::kErrNetMem; }
+  String err;
+  uint8_t dg[32] = {};
+  t = millis();
+  for (int attempt = 0; attempt < 2; attempt++) {   // 締め切りは大きさから決める。途中で切れたら 1 回だけ最初からやり直す
+    NetRecv r{b, q.size, 0, {}, false};
+    mbedtls_sha256_init(&r.sha);
+    mbedtls_sha256_starts(&r.sha, 0);
+    ctl::GetResult g = ctl::urlGet(cfg, q.url.c_str(), netSink, &r, 8000, osplan::deadlineMs(q.size), nullptr);
+    mbedtls_sha256_finish(&r.sha, dg);
+    mbedtls_sha256_free(&r.sha);
+    if (g.complete && r.n == q.size) { err = ""; break; }
+    err = g.err.length() ? g.err : (r.over || r.n != q.size ? String(tx::kErrBadSize) : String("受信に失敗しました"));
+    Serial.printf("[os] net get 失敗（%s） bytes=%u%s\n", err.c_str(), (unsigned)r.n, attempt == 0 ? "。1 回だけやり直す" : "");
+  }
+  getMs = millis() - t;
+  if (err.isEmpty() && appstore::hex(dg) != q.sha.c_str()) err = tx::kErrNetSha;
+  if (!err.isEmpty()) { heap_caps_free(b); ctl::wifiOff(); return err; }
+  buf = b;
+  return "";
+}
+// 置き場へ写しを書く（次回から置き場から起動できる）。CoreS3 は SD があれば SD、無ければ本体の FAT。空きが ELF + 256KB 無ければ書かない。書けなくても起動は続ける
+String osNetStore(const osplan::NetReq &q, const uint8_t *buf, uint32_t &storeMs) {
+  storeMs = 0;
+  uint32_t t = millis();
+  appstore::Where w = appstore::Where::Flash;
+#if defined(BOARD_CORES3)
+  sdstore::g_fast = true;   // 画面を使う前なので速い時計（開けなければ 20MHz に戻る。sdstore.h）
+  if (appstore::usable(appstore::Where::Sd)) w = appstore::Where::Sd;
+#endif
+  if (!appstore::usable(w)) return "fail:open";
+  if (!osplan::canCache(appstore::freeBytes(w), q.size)) return "nospace";
+  appstore::Writer wr;
+  String e = wr.begin(w, q.id.c_str(), q.size);
+  if (e.isEmpty()) {
+    constexpr size_t kChunk = 16384;   // SD の DMA は PSRAM へ直接読み書きできない。内蔵 RAM の受け皿を通す（appstore::load と同じ）
+    uint8_t *bounce = (uint8_t *)heap_caps_malloc(kChunk, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+    for (size_t o = 0; o < q.size && e.isEmpty();) {
+      size_t n = min(kChunk, (size_t)q.size - o);
+      const uint8_t *src = buf + o;
+      if (bounce) { memcpy(bounce, buf + o, n); src = bounce; }
+      if (!wr.write(src, n)) e = "write";
+      o += n;
+    }
+    if (bounce) heap_caps_free(bounce);
+  }
+  if (e.isEmpty()) {
+    JsonDocument j;
+    j["name"] = q.name;
+    j["version"] = q.version;
+    j["sha256"] = q.sha;
+    if (!q.color.empty()) j["color"] = q.color;
+    if (q.stack) j["stack"] = q.stack;
+    String jt;
+    serializeJson(j, jt);
+    e = wr.finish(String(q.sha.c_str()), jt);
+  } else {
+    wr.abort();
+  }
+  storeMs = millis() - t;
+  if (!e.isEmpty()) return String("fail:") + e;
+  return w == appstore::Where::Sd ? "stored(sd)" : "stored(flash)";
+}
+
+void osRunEarly(const elfrun::Req &rq) {
+  uint32_t tStart = millis();   // OS の app が始まってからの時間（ブートローダーの分は入らない）
+  Serial.begin(115200);
+  WiFi.persistent(false);   // アプリも OS の WiFi を使う: Wi-Fi の部品が NVS へ設定を書かないようにする（nvstidy.h）
+  ffatopen::g_allowFormat = false;   // 起動の経路では置き場を作り直さない（空でも。一覧の画面の最初の走査で作る）
+  appstore::Where w = (appstore::Where)rq.where;
+  const bool net = rq.where == osplan::kNet;
+#if defined(BOARD_CORES3)
+  if (w == appstore::Where::Sd) sdstore::g_fast = true;   // 画面を使う前なので SD を速い時計で開く（sdstore.h）
+#endif
+  appstore::App one;
+  uint8_t *buf = nullptr;
+  size_t len = 0;
+  uint32_t tScan = millis(), loadMs = 0;
+  const appstore::App *a = nullptr;
+  if (net) {
+    uint32_t wifiMs = 0, getMs = 0, storeMs = 0;
+    String cacheNote;
+    String err = osNetFetch(rq.net, buf, wifiMs, getMs, cacheNote);
+    if (!err.isEmpty()) {
+      Serial.printf("%s\n", osplan::netLine(wifiMs, getMs, 0, false, std::string("err:") + err.c_str()).c_str());
+      osRunErr = err;
+      return;
+    }
+    len = rq.net.size;
+    cacheNote = ledger::getU("netcache", 1) ? osNetStore(rq.net, buf, storeMs) : String("off");
+    // 設定が切なら osNetStore を呼ばない（cacheNote=off）。手元の置き場は閉じてからアプリへ渡す
+    osCloseStores();
+    int keep = rq.net.keep >= 0 ? rq.net.keep : (int)ledger::getU("netkeep", kNetKeepDefault);
+    if (!keep) ctl::wifiOff();   // 切って渡す（アプリの内蔵 RAM を増やす。つながないアプリ向け）
+    Serial.printf("%s store=%ums wifi_kept=%d\n", osplan::netLine(wifiMs, getMs, (uint32_t)len, true, cacheNote.c_str()).c_str(), (unsigned)storeMs, keep ? 1 : 0);
+    one.id = rq.id;
+    one.version = rq.net.version;
+    one.stack = rq.net.stack;
+    a = &one;
+    loadMs = wifiMs + getMs + storeMs;
+    tScan = millis();
+  } else {
+    bool found = appstore::findOne(w, rq.id, one);
+    tScan = millis();
+    a = found ? &one : nullptr;
+    if (!a) { osRunErr = String(rq.id) + " が置き場にありません"; return; }
+    uint32_t t0 = millis();
+    String err = appstore::load(*a, buf, len);
+#if defined(BOARD_CORES3)
+    if (!err.isEmpty() && sdstore::g_fast) {   // 速い時計で読めなかった（sha256 の不一致など）: 20MHz で読み直す
+      Serial.printf("[os] SD 40MHz で失敗（%s）。20MHz で読み直す\n", err.c_str());
+      SD.end();
+      sdstore::g_fast = false;
+      sdstore::g_open = false;
+      err = appstore::load(*a, buf, len);
+    }
+#endif
+    if (!err.isEmpty()) { osRunErr = err; return; }
+    loadMs = millis() - t0;
+    osCloseStores();
+  }
   esp_ota_mark_app_valid_cancel_rollback();   // アプリを読み込めた OS は正常
   Serial.printf("[os] run %s %s (%u bytes, load %ums) heap=%u internal=%u psram=%u\n", rq.id, a->version.c_str(), (unsigned)len, (unsigned)loadMs,
                 ESP.getFreeHeap(), heap_caps_get_free_size(MALLOC_CAP_INTERNAL), ESP.getFreePsram());

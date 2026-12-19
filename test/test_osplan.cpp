@@ -53,13 +53,15 @@ int main() {
 
   SECTION("Net の要求の往復");
   NetReq n;
-  n.id = "dive"; n.sha = sha; n.size = 2345678; n.keep = 0; n.url = "http://192.168.1.2:8000/api/v1/companion/device/apps/dive/elf?board=cores3&x=a|b";
+  n.id = "dive"; n.sha = sha; n.size = 2345678; n.keep = 0; n.stack = 32768; n.version = "1.2.3"; n.color = "#112233"; n.name = "潜水|テスト"; n.url = "http://192.168.1.2:8000/api/v1/companion/device/apps/dive/elf?board=cores3&x=a|b";
   NetReq o;
   std::string enc = encodeNet(n);
   CHECK(decode(enc, w, id, &o));
   CHECK(w == kNet && id == "dive" && o.id == "dive" && o.size == 2345678 && o.keep == 0);
   CHECK(o.sha == lowerSha(sha));
   CHECK(o.url == n.url);   // url の中の '|' が残る
+  CHECK(o.stack == 32768 && o.version == "1.2.3" && o.color == "#112233");
+  CHECK(o.name == "潜水 テスト");   // 名前の '|' は空白にする（欄がずれない）
   n.keep = -1;
   CHECK(decode(encodeNet(n), w, id, &o) && o.keep == -1);
 
@@ -78,6 +80,10 @@ int main() {
   bad = n; bad.id = "Bad Id";
   CHECK(!decode(encodeNet(bad), w, id, &o));
   CHECK(!decode("2|dive|" + sha, w, id, &o));     // 欄が足りない
+  bad = n; bad.version = "";
+  CHECK(!decode(encodeNet(bad), w, id, &o));      // 版が無い（app.json に書けない）
+  bad = n; bad.name = "";
+  CHECK(decode(encodeNet(bad), w, id, &o) && o.name == "dive");   // 名前が空なら id
 
   SECTION("シリアルの 1 行");
   CHECK(netLine(1200, 3400, 1048576, true, "stored") == "[os] net wifi=1200ms get=3400ms bytes=1048576 sha=ok cache=stored");
