@@ -43,6 +43,7 @@ struct App {
   size_t elfSize = 0;
   bool elfBad = false;   // elf の項目があるのに sha256（16 進 64 桁）か大きさが無い・不正。入れない・起動しない
   uint32_t stack = 0;    // 目録の "stack"（任意・バイト）。app.json の stack と同じ。0 = OS の loop のタスク
+  String saveJson;       // 目録の "save"（任意）。app.json と同じ形 {"sync":bool,"exclude":[…]} を文字列のまま。空なら置き場の今の値を残す
   int netKeep = -1;      // 目録の "net_keep"（任意）: 1=起動後も Wi-Fi をつないだまま渡す・0=切って渡す・-1=印なし（設定の既定に従う）
 };
 

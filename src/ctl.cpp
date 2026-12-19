@@ -166,6 +166,7 @@ int fetchApps(const Cfg &c, std::vector<App> &out, String &error, CatalogInfo *i
     a.size = o["size"] | 0;
 #if defined(M5OS)
     a.stack = o["stack"] | 0;
+    if (o["save"].is<JsonObject>()) serializeJson(o["save"], a.saveJson);
     a.netKeep = o["net_keep"].is<bool>() ? (o["net_keep"].as<bool>() ? 1 : 0) : -1;
     // ELF の sha256 は必須（16 進 64 桁）・大きさも 0 を通さない。欠けた物は入れない（2026-12-19）
     if (a.elfUrl.length() && (!osplan::validSha256(a.elfSha256.c_str()) || a.elfSize == 0)) a.elfBad = true;

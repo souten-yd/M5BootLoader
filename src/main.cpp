@@ -1743,13 +1743,8 @@ void runInstall(const InstallReq &q) {
     wr.abort();
   }
   if (err.isEmpty()) {
-    JsonDocument j;
-    j["name"] = q.name;
-    j["version"] = q.version;
-    j["sha256"] = q.app.elfSha256;
-    if (!q.app.color.empty()) j["color"] = q.app.color.c_str();
-    String jt;
-    serializeJson(j, jt);
+    String jt = appstore::mergeJson(wr.where, wr.id, q.name.c_str(), q.version.c_str(), q.app.elfSha256.c_str(), q.app.color.c_str(),
+                                    q.app.stack, q.app.saveJson.c_str());   // 今の app.json の項目を引き継ぐ（目録に無い save・stack を消さない）
     err = wr.finish(q.app.elfSha256, jt);
   } else {
     wr.abort();
@@ -3629,6 +3624,14 @@ String osNetStore(const osplan::NetReq &q, const uint8_t *buf, uint32_t &storeMs
   if (appstore::usable(appstore::Where::Sd)) w = appstore::Where::Sd;
 #endif
   if (!appstore::usable(w)) return "fail:open";
+  // 同じ sha の写しがもうあれば書かない（2026-12-19 StopWatch: 毎回 1.2MB を 9.5 秒かけて書き直していた。起動が遅れ、フラッシュも減る）
+  {
+    appstore::App cur;
+    if (appstore::findOne(w, q.id, cur) && cur.sha256 == osplan::lowerSha(q.sha.c_str())) {
+      storeMs = millis() - t;
+      return w == appstore::Where::Sd ? "same(sd)" : "same(flash)";
+    }
+  }
   if (!osplan::canCache(appstore::freeBytes(w), q.size)) return "nospace";
   appstore::Writer wr;
   String e = wr.begin(w, q.id.c_str(), q.size);
@@ -3645,14 +3648,7 @@ String osNetStore(const osplan::NetReq &q, const uint8_t *buf, uint32_t &storeMs
     if (bounce) heap_caps_free(bounce);
   }
   if (e.isEmpty()) {
-    JsonDocument j;
-    j["name"] = q.name;
-    j["version"] = q.version;
-    j["sha256"] = q.sha;
-    if (!q.color.empty()) j["color"] = q.color;
-    if (q.stack) j["stack"] = q.stack;
-    String jt;
-    serializeJson(j, jt);
+    String jt = appstore::mergeJson(w, q.id, q.name.c_str(), q.version.c_str(), q.sha.c_str(), q.color.c_str(), q.stack, "");
     e = wr.finish(String(q.sha.c_str()), jt);
   } else {
     wr.abort();
@@ -3687,6 +3683,16 @@ void osRunEarly(const elfrun::Req &rq) {
       return;
     }
     len = rq.net.size;
+    // スタック: 目録に無ければ（0）、置き場の app.json の stack を使う（2026-12-19: 目録が stack を配らず、ChaosDiving が 32KB でなく
+    // loop の 16KB で動いていた）。目録にも置き場にも無ければ 16KB のまま
+    uint32_t netStack = rq.net.stack;
+    if (!netStack) {
+      appstore::App cur;
+#if defined(BOARD_CORES3)
+      if (appstore::findOne(appstore::Where::Sd, rq.id, cur) && cur.stack) netStack = cur.stack;
+#endif
+      if (!netStack && appstore::findOne(appstore::Where::Flash, rq.id, cur) && cur.stack) netStack = cur.stack;
+    }
     cacheNote = ledger::getU("netcache", 1) ? osNetStore(rq.net, buf, storeMs) : String("off");
     // 設定が切なら osNetStore を呼ばない（cacheNote=off）。手元の置き場は閉じてからアプリへ渡す
     osCloseStores();
@@ -3695,7 +3701,8 @@ void osRunEarly(const elfrun::Req &rq) {
     Serial.printf("%s store=%ums wifi_kept=%d\n", osplan::netLine(wifiMs, getMs, (uint32_t)len, true, cacheNote.c_str()).c_str(), (unsigned)storeMs, keep ? 1 : 0);
     one.id = rq.id;
     one.version = rq.net.version;
-    one.stack = rq.net.stack;
+    one.stack = netStack;
+    Serial.printf("[os] net stack=%u（目録 %u）\n", (unsigned)netStack, (unsigned)rq.net.stack);
     a = &one;
     loadMs = wifiMs + getMs + storeMs;
     tScan = millis();

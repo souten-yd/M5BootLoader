@@ -189,6 +189,35 @@ inline String load(const App &a, uint8_t *&buf, size_t &len) {
 }
 
 // 置き場へ書く（目録・PC から）。一時名（.part）へ書き、sha256 を照合してから改名する。途中で失敗したら元のファイルは変わらない
+// app.json の中身を作る: 今の app.json（あれば）の項目を全部引き継ぎ、渡された項目だけを上書きする（2026-12-19）。
+// 目録から入れ直す・その場で起動の写しで作り直すと、save の同期の設定・stack・icon が消え、セーブの同期が止まり、32KB 要るアプリが 16KB で動いていた。
+// stack が 0・saveJson が空なら今の値のまま（目録が配らない項目を消さない）
+inline String mergeJson(Where w, const std::string &id, const char *name, const char *version, const char *sha, const char *color,
+                        uint32_t stack, const char *saveJson) {
+  JsonDocument j;
+  if (usable(w)) {
+    sdlock::Guard guard;
+    File old = fsOf(w)->open(jsonPath(id).c_str());
+    if (old) {
+      if (deserializeJson(j, old) || !j.is<JsonObject>()) j.clear();
+      old.close();
+    }
+  }
+  if (!j.is<JsonObject>()) j.to<JsonObject>();
+  if (name && *name) j["name"] = name;
+  j["version"] = version;
+  j["sha256"] = sha;
+  if (color && *color) j["color"] = color;
+  if (stack) j["stack"] = stack;
+  if (saveJson && *saveJson) {
+    JsonDocument sv;
+    if (!deserializeJson(sv, saveJson) && sv.is<JsonObject>()) j["save"] = sv;
+  }
+  String out;
+  serializeJson(j, out);
+  return out;
+}
+
 struct Writer {
   Where where = Where::Flash;
   std::string id;
