@@ -253,7 +253,8 @@ inline const char *writeCopy(const std::string &id, const uint8_t *buf, size_t l
   appstore::Where w = storeWhere();
   if (!appstore::usable(w)) return "置き場を開けません";
   fs::FS &fs = *appstore::fsOf(w);
-  sdlock::Guard guard;
+  sdlock::Guard guard(10000);   // 裏のタスク: 10 秒待っても取れなければ失敗にして、次の同期へ回す
+  if (!guard.ok()) return "SD が使用中です";
   if (!fs.exists("/saves")) fs.mkdir("/saves");
   std::string path = cdsvPath(id), prev = cdsvPath(id, ".prev"), part = cdsvPath(id, ".part");
   if (fs.exists(path.c_str())) {
@@ -280,7 +281,8 @@ inline const char *readCopy(const std::string &id, const char *suffix, uint8_t *
   appstore::Where w = storeWhere();
   if (!appstore::usable(w)) return "置き場を開けません";
   fs::FS &fs = *appstore::fsOf(w);
-  sdlock::Guard guard;
+  sdlock::Guard guard(10000);
+  if (!guard.ok()) return "SD が使用中です";
   File f = fs.open(cdsvPath(id, suffix).c_str());
   if (!f || f.isDirectory()) return "ファイルがありません";
   size_t n = f.size();

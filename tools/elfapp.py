@@ -135,6 +135,7 @@ def main():
     ap.add_argument('-I', dest='incs', action='append', default=[])
     ap.add_argument('-D', dest='defs', action='append', default=[], help='アプリだけの定義（例 -D CHAOS_STOPWATCH=1）')
     ap.add_argument('--flag', dest='flags', action='append', default=[], help='アプリだけの旗（例 --flag=-std=gnu++17）')
+    ap.add_argument('--app-id', default='', help='アプリの id。ELF の読み込み専用の領域に機種印 M5OS-APP:1|<id>|<機種>| を 1 つ置く（ControlDeck の目録が照合する）')
     ap.add_argument('srcs', nargs='+')
     a = ap.parse_args()
     m = metadata(a.env)
@@ -159,6 +160,20 @@ def main():
         flags = [f for f in raw_flags if f not in DROP]
         o = os.path.join(work, os.path.basename(s) + '.o')
         run([cc if is_c else cxx] + flags + OPT + a.flags + APP_FLAGS + defs + incs + ['-c', os.path.abspath(s), '-o', o])
+        objs.append(o)
+    # 機種印（2026-12-19）: ControlDeck の ELF の目録（app/companion/elf_assets.py の validate）は、書き込みのない LOAD 領域に
+    # `M5OS-APP:1|<id>|<機種>|\0` がちょうど 1 つあることを求める。アプリごとに書かせず、ここで全アプリに 1 か所で入れる。
+    # 外へ見せる記号にして --gc-sections で消えないようにする（共有ライブラリの公開の記号は残る）
+    board = a.env[3:] if a.env.startswith('os_') else ''
+    if a.app_id:
+        if not re.fullmatch(r'[a-z0-9_-]{1,12}', a.app_id) or board not in ('stopwatch', 'cores3'):
+            sys.exit('機種印を作れません（id は小文字・数字・-・_ の 12 文字まで、env は os_stopwatch か os_cores3）: %s %s' % (a.app_id, a.env))
+        msrc = os.path.join(work, 'm5os_app_mark.c')
+        with open(msrc, 'w') as f:
+            f.write('__attribute__((used, visibility("default"))) const char m5os_app_mark[] = "M5OS-APP:1|%s|%s|";\n' % (a.app_id, board))
+        o = os.path.join(work, 'm5os_app_mark.c.o')
+        raw_flags = m['cc_flags'] if not isinstance(m['cc_flags'], str) else shlex.split(m['cc_flags'])
+        run([cc] + [f for f in raw_flags if f not in DROP] + ['-c', msrc, '-o', o])
         objs.append(o)
     raw = a.out + '.unstripped'
     os.makedirs(os.path.dirname(os.path.abspath(a.out)) or '.', exist_ok=True)
@@ -190,6 +205,10 @@ def main():
     chk = subprocess.run([sys.executable, os.path.join(ROOT, 'tools', 'elfcheck.py'), a.out], capture_output=True, text=True)
     if chk.returncode != 0:
         sys.exit(chk.stdout.strip() or 'ELF の検査に失敗')
+    if a.app_id:
+        n = open(a.out, 'rb').read().count(b'M5OS-APP:1|')
+        if n != 1:
+            sys.exit('機種印が %d 個あります（1 つだけにする。アプリのソースに書いていないか）: %s' % (n, a.out))
     # 足りない記号を OS の表と比べる
     und = run([nm, '-D', '--undefined-only', a.out]).split()
     und = sorted({u for u in und if u != 'U'})

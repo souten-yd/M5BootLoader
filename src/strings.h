@@ -184,6 +184,23 @@ constexpr const char *kResInstalledFmt = "%s v%s（%s）";
 constexpr const char *kResEvictedFmt = " 空きを作るため、%s を本体から外しました（SD から戻せます）。";
 constexpr const char *kResTableFailed = "区画表を更新できませんでした。もう一度お試しください。";
 constexpr const char *kBootNow = "今すぐ起動";
+// ---- ELF の起動・取得の失敗（os/appstore.h・main.cpp の M5OS。osRunErr と結果の画面に出る）
+constexpr const char *kErrNoSha = "app.json に sha256 がありません。入れ直してください";
+constexpr const char *kErrElfInfo = "配信の ELF の情報（sha256・大きさ）が不正です";
+constexpr const char *kErrBadSize = "大きさが不正です";
+constexpr const char *kErrCancelled = "中止しました";
+constexpr const char *kErrDlTimeout = "取得が時間切れです";
+constexpr const char *kPgDlCancel = "ボタンかタッチで中止";
+// ---- 目録からその場で起動（置き場に書かずに取って動かす。docs/streaming.md 4.2）
+constexpr const char *kNetBoot = "その場で起動";
+constexpr const char *kNetBootSub = "インストールせずに取って動かす";
+constexpr const char *kMenuNetCacheOn = "その場起動の写し  オン";
+constexpr const char *kMenuNetCacheOff = "その場起動の写し  オフ";
+constexpr const char *kErrNetCfg = "Wi-Fi の設定がありません";
+constexpr const char *kErrNetWifi = "Wi-Fi につながりません";
+constexpr const char *kErrNetMem = "メモリが足りません";
+constexpr const char *kErrNetSha = "取ったアプリの sha256 が一致しません";
+constexpr const char *kErrNetBadElf = "配信の ELF の情報が不正です";
 // ---- アプリの詰め直し（空きが細切れで入らないとき。アプリを先頭側へ寄せて、連続した空きを作る）
 constexpr const char *kResCompacted = "空きをまとめました";
 constexpr const char *kResCompactedFmt = "%s を動かして、空きをまとめました。%s";

@@ -2,6 +2,7 @@
 #pragma once
 #include <Arduino.h>
 #include <ArduinoJson.h>
+#include <esp_heap_caps.h>
 #include <string>
 #include <vector>
 #include "store.h"
@@ -12,14 +13,38 @@
 
 namespace ctl {
 
+// アイコン（32×32 の RGB565 = 2KB）の置き場。目録の件数が増えても内蔵 RAM を使わない（malloc は 4KB 未満を内蔵 RAM に取る。件数 × 2KB を PSRAM へ）。取れなければ通常の malloc
+template <class T>
+struct PsAlloc {
+  using value_type = T;
+  PsAlloc() = default;
+  template <class U> PsAlloc(const PsAlloc<U> &) {}
+  T *allocate(size_t n) {
+    void *p = heap_caps_malloc(n * sizeof(T), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!p) p = malloc(n * sizeof(T));
+    if (!p) abort();
+    return (T *)p;
+  }
+  void deallocate(T *p, size_t) { free(p); }   // heap_caps_malloc の領域も free で返せる
+  template <class U> bool operator==(const PsAlloc<U> &) const { return true; }
+  template <class U> bool operator!=(const PsAlloc<U> &) const { return false; }
+};
+
+// 目録の 1 件の最大数（ControlDeck の GET /device/apps は件数の指定が無く全件を返す。機器側で打ち切る）
+constexpr size_t kMaxCatalog = 32;
+
 struct App {
   String id, name, version, sha256, url, minLauncher;
   size_t size = 0;
-  std::vector<uint16_t> icon;   // 目録の "icon"（任意）。32×32 の RGB565（リトルエンディアン）を base64 にしたもの。SD の app.json と同じ形
+  std::vector<uint16_t, PsAlloc<uint16_t>> icon;   // 目録の "icon"（任意）。32×32 の RGB565（リトルエンディアン）を base64 にしたもの。SD の app.json と同じ形
   std::string color;            // 目録の "color"（任意）。"#RRGGBB"
   // M5OS の ELF（任意。docs/os.md）: "elf":{"url","sha256","size"}。url は絶対（GitHub の Release など）か /api/v1 からの相対
   String elfUrl, elfSha256;
   size_t elfSize = 0;
+  bool elfBad = false;   // elf の項目があるのに sha256（16 進 64 桁）か大きさが無い・不正。入れない・起動しない
+  uint32_t stack = 0;    // 目録の "stack"（任意・バイト）。app.json の stack と同じ。0 = OS の loop のタスク
+  String saveJson;       // 目録の "save"（任意）。app.json と同じ形 {"sync":bool,"exclude":[…]} を文字列のまま。空なら置き場の今の値を残す
+  int netKeep = -1;      // 目録の "net_keep"（任意）: 1=起動後も Wi-Fi をつないだまま渡す・0=切って渡す・-1=印なし（設定の既定に従う）
 };
 
 bool wifiConnect(const Cfg &c, uint32_t timeoutMs);   // つないで待つ（STA）
@@ -57,11 +82,15 @@ struct GetResult {
   int retryAfter = 0;       // 429 の Retry-After（秒）
   bool stopped = false;     // sink が止めた
   bool complete = false;    // 最後まで受け取った（200 のとき）
+  bool timedOut = false;    // 全体の締め切り（urlGet の totalMs）に達した
+  bool cancelled = false;   // やめる操作（urlGet の cancel）で止めた
   String err;
 };
 GetResult dataGet(const Cfg &c, const String &apiPath, const String &ifNoneMatch, Sink sink, void *user, uint32_t timeoutMs = 15000);
 // 絶対の住所から取る（転送に従う）。鍵は住所が ControlDeck のときだけ付ける（GitHub などへは送らない）
-GetResult urlGet(const Cfg &c, const String &url, Sink sink, void *user, uint32_t timeoutMs = 15000);
+// totalMs: 全体の締め切り（0 = 無し。ELF の取得は osplan::deadlineMs(size)）。cancel: 100ms ごとに呼び、true でやめる（画面のある経路のボタン・タッチ）。
+// 無通信の待ちは timeoutMs（1 回の読み）で切れる。締め切りとやめる操作は届いたチャンクの間で効く
+GetResult urlGet(const Cfg &c, const String &url, Sink sink, void *user, uint32_t timeoutMs = 15000, uint32_t totalMs = 0, bool (*cancel)() = nullptr);
 #if defined(M5OS)
 // セーブの同期（docs/savesync.md 3 章）。口は /companion/device/saves。束は本文（application/octet-stream・64KB まで）
 struct SaveInfo {

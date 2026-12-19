@@ -1,8 +1,11 @@
 #include "ctl.h"
 #include "sdcat.h"
 #include "boardq.h"
+#include "osplan.h"
+#include "strings.h"
 #include "../shim/launcher_wifi.h"
 #include <HTTPClient.h>
+#include <Preferences.h>
 #include <WiFi.h>
 #ifndef LAUNCHER_NO_TLS
 #include <WiFiClientSecure.h>
@@ -42,10 +45,55 @@ String detailOf(const String &body, int code) {
 }
 }  // namespace
 
+namespace {
+// 前につながった接続先（NVS cdwfast: ssid・ch・bssid。shim/launcher_assets.h の HttpSource::online() と同じ記録）。パスワードは書かない
+bool fastRecord(const String &ssid, uint8_t &ch, uint8_t bssid[6]) {
+  Preferences fp;
+  String fs;
+  ch = 0;
+  if (fp.begin("cdwfast", true)) {
+    fs = fp.getString("ssid", "");
+    ch = fp.getUChar("ch", 0);
+    if (fp.getBytes("bssid", bssid, 6) != 6) ch = 0;
+    fp.end();
+  }
+  return ch && fs.length() && fs == ssid;
+}
+void fastClear() { Preferences fp; if (fp.begin("cdwfast", false)) { fp.clear(); fp.end(); } }
+// つながった接続先がプライマリなら覚える（同じ値なら書かない。NVS の書き込みを増やさない）
+void fastSave(const Cfg &c) {
+  if (WiFi.SSID() != c.ssid) return;
+  const uint8_t *b = WiFi.BSSID();
+  uint8_t ch = (uint8_t)WiFi.channel();
+  if (!b) return;
+  uint8_t oldB[6] = {};
+  uint8_t oldCh = 0;
+  if (fastRecord(c.ssid, oldCh, oldB) && oldCh == ch && !memcmp(oldB, b, 6)) return;
+  Preferences fp;
+  if (fp.begin("cdwfast", false)) { fp.putString("ssid", WiFi.SSID()); fp.putUChar("ch", ch); fp.putBytes("bssid", b, 6); fp.end(); }
+}
+}  // namespace
+
 bool wifiConnect(const Cfg &c, uint32_t timeoutMs) {
   if (WiFi.status() == WL_CONNECTED) return true;
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);   // 大きな受信を安定させる。使い終わったら wifiOff
+  // 近道: 前につながったプライマリのチャンネルと BSSID へ直接つなぐ（全チャンネルのスキャンを飛ばす。StopWatch で 7.2 秒 → 1 秒ほど）。
+  // 4 秒でつながらなければ記録を消して、下のふつうの探し方へ（親機のチャンネルが変わったなど）。予備（ssid2）の記録では近道しない
+  {
+    uint8_t fch = 0, fb[6] = {};
+    if (fastRecord(c.ssid, fch, fb)) {
+      WiFi.setScanMethod(WIFI_FAST_SCAN);
+      WiFi.begin(c.ssid.c_str(), c.pass.c_str(), fch, fb);
+      uint32_t t0 = millis();
+      while (WiFi.status() != WL_CONNECTED && millis() - t0 < 4000) delay(20);
+      if (WiFi.status() == WL_CONNECTED) { Serial.printf("wifi: fast %lums\n", (unsigned long)(millis() - t0)); return true; }
+      Serial.println("wifi: fast failed");
+      fastClear();
+      WiFi.disconnect(false, false);
+      delay(100);
+    }
+  }
   // 同じ名前の AP が複数あるとき（初期名の SSID・中継器・メッシュ）、既定の速いスキャンは最初に見つけた AP につなぎ、
   // 弱い方を選ぶと鍵の交換が時間切れ（reason 15）になる（2026-12-06 StopWatch）。全チャンネルを調べて最も強い AP へ。
   WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
@@ -65,6 +113,7 @@ bool wifiConnect(const Cfg &c, uint32_t timeoutMs) {
     return WiFi.status() == WL_CONNECTED;
   });
   if (used >= 0) Serial.printf("wifi: %s\n", used == launcher::wifi::Secondary ? "secondary" : "primary");   // SSID・パスワードは出さない
+  if (used >= 0) fastSave(c);   // 次の近道のために覚える（プライマリのときだけ）
   return used >= 0;
 }
 
@@ -77,7 +126,14 @@ int fetchApps(const Cfg &c, std::vector<App> &out, String &error, CatalogInfo *i
   out.clear();
   if (info) *info = CatalogInfo();
   HTTPClient http;
-  if (!beginHttp(http, withBoard(api(c, "/apps")))) {
+#if defined(M5OS)
+  // M5OS は ELF だけを使う。kind=m5os で ELF の版・大きさ・sha を正本にした目録を取る（旧い問い合わせでは、
+  // 旧ランチャーの bin と同じ版の ELF しか付かず、bin の無い・版の違うアプリは その場で起動 できなかった）
+  const String appsUrl = withBoard(api(c, "/apps")) + "&kind=m5os";
+#else
+  const String appsUrl = withBoard(api(c, "/apps"));
+#endif
+  if (!beginHttp(http, appsUrl)) {
     error = "アドレスが正しくありません";
     return -1;
   }
@@ -115,12 +171,19 @@ int fetchApps(const Cfg &c, std::vector<App> &out, String &error, CatalogInfo *i
     a.elfSha256.toLowerCase();
     a.elfSize = o["elf"]["size"] | 0;
     a.size = o["size"] | 0;
-    a.icon = sdcat::decodeIcon(o["icon"] | "");   // 任意。形が違えば空（色と頭文字のアイコンになる）
+#if defined(M5OS)
+    a.stack = o["stack"] | 0;
+    if (o["save"].is<JsonObject>()) serializeJson(o["save"], a.saveJson);
+    a.netKeep = o["net_keep"].is<bool>() ? (o["net_keep"].as<bool>() ? 1 : 0) : -1;
+    // ELF の sha256 は必須（16 進 64 桁）・大きさも 0 を通さない。欠けた物は入れない（2026-12-19）
+    if (a.elfUrl.length() && (!osplan::validSha256(a.elfSha256.c_str()) || a.elfSize == 0)) a.elfBad = true;
+#endif
+    { std::vector<uint16_t> ic = sdcat::decodeIcon(o["icon"] | ""); a.icon.assign(ic.begin(), ic.end()); }   // 任意。形が違えば空（色と頭文字のアイコンになる）
     a.color = o["color"] | "";
     if (a.id.isEmpty() || a.version.isEmpty() || a.sha256.length() != 64 || a.size == 0) continue;   // 欠けた項目は入れない
     if (a.name.isEmpty()) a.name = a.id;
     out.push_back(a);
-    if (out.size() >= 8) break;
+    if (out.size() >= kMaxCatalog) break;
   }
   return (int)out.size();
 }
@@ -227,13 +290,22 @@ class SinkStream : public Stream {
   size_t write(uint8_t b) override { return write(&b, 1); }
   size_t write(const uint8_t *d, size_t n) override {
     if (stopped) return 0;
+    // 全体の締め切りとやめる操作（urlGet のみ）。操作の確認は 100ms に 1 回（タッチの読みを毎チャンクでしない）
+    if (deadline && (int32_t)(millis() - deadline) > 0) { stopped = true; timedOut = true; return 0; }
+    if (cancel && millis() - lastPoll >= 100) {
+      lastPoll = millis();
+      if (cancel()) { stopped = true; cancelled = true; return 0; }
+    }
     if (!sink_(d, n, user_)) { stopped = true; return 0; }
     return n;
   }
   int available() override { return 0; }
   int read() override { return -1; }
   int peek() override { return -1; }
-  bool stopped = false;
+  bool stopped = false, timedOut = false, cancelled = false;
+  uint32_t deadline = 0;           // millis() の締め切り（0 = 無し）
+  bool (*cancel)() = nullptr;      // true でやめる
+  uint32_t lastPoll = 0;
  private:
   Sink sink_;
   void *user_;
@@ -271,8 +343,9 @@ GetResult dataGet(const Cfg &c, const String &apiPath, const String &ifNoneMatch
   return r;
 }
 
-GetResult urlGet(const Cfg &c, const String &url, Sink sink, void *user, uint32_t timeoutMs) {
+GetResult urlGet(const Cfg &c, const String &url, Sink sink, void *user, uint32_t timeoutMs, uint32_t totalMs, bool (*cancel)()) {
   GetResult r;
+  const uint32_t t0 = millis();   // 締め切りは接続から数える
   HTTPClient http;
   if (!beginHttp(http, url)) { r.err = "アドレスが正しくありません"; return r; }
   http.setTimeout(timeoutMs);
@@ -288,14 +361,19 @@ GetResult urlGet(const Cfg &c, const String &url, Sink sink, void *user, uint32_
     return r;
   }
   SinkStream ss(sink, user);
+  if (totalMs) { ss.deadline = t0 + totalMs; if (!ss.deadline) ss.deadline = 1; }
+  ss.cancel = cancel;
   int n = http.writeToStream(&ss);
   r.stopped = ss.stopped;
+  r.timedOut = ss.timedOut;
+  r.cancelled = ss.cancelled;
   r.complete = n >= 0 && !ss.stopped;
-  if (n < 0 && !ss.stopped) r.err = String("受信が途中で切れました（") + n + "）";
+  if (ss.timedOut) r.err = tx::kErrDlTimeout;
+  else if (ss.cancelled) r.err = tx::kErrCancelled;
+  else if (n < 0 && !ss.stopped) r.err = String("受信が途中で切れました（") + n + "）";
   http.end();
   return r;
 }
-
 #if defined(M5OS)
 int saveList(const Cfg &c, std::vector<SaveInfo> &out, String &error) {
   out.clear();

@@ -10,6 +10,7 @@
 #include "sdstore.h"
 #if defined(M5OS)
 #include <FFat.h>
+#include "ffatopen.h"
 #endif
 
 namespace vfs {
@@ -18,7 +19,7 @@ namespace vfs {
 inline bool flashBegin() {
   static bool ok = false;
   if (!ok) {
-    ok = FFat.begin(true, "/ffat", 8, "ffat");
+    ok = ffatopen::mount();   // 空の区画だけ作り直す（中のアプリを消さない。ffatopen.h）
     if (ok && !FFat.exists("/apps")) FFat.mkdir("/apps");
   }
   return ok;

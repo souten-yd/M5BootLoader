@@ -7,6 +7,8 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <Preferences.h>
+#include <esp_timer.h>
+#include <nvs.h>
 extern "C" {
 #include "esp_elf.h"
 }
@@ -30,18 +32,50 @@ void appTask(void *p) {
   xTaskNotifyGive(j->waiter);
   vTaskDelete(nullptr);
 }
+
+// 起動の確認の印（cdlaunch の ok = try）を OS が書く。shim の launcher::confirm() を呼ばないアプリでも、20 秒動き続けたら「正常に起動した」と見なす
+// （呼ばないアプリは次の起動で「前回の起動を確認できませんでした」になり、自動起動が止まっていた）。
+// esp_timer の 1 回きりのタイマー（内蔵 RAM は管理の数十バイトだけ・タスクは作らない）。コールバックは esp_timer のタスク（スタック 8KB）で
+// NVS の C API だけを使う（Arduino の String・Preferences を使わない）。NVS の書き込みはライブラリ内の錠で直列になるので、アプリが同時に
+// Preferences を書いても壊れない。アプリが confirm() を呼んでも同じ値（try）を書くだけで二重に困らない。
+constexpr uint64_t kConfirmAfterUs = 20ULL * 1000 * 1000;
+esp_timer_handle_t g_okTimer = nullptr;
+void okCb(void *) {
+  nvs_handle_t h;
+  if (nvs_open("cdlaunch", NVS_READWRITE, &h) != ESP_OK) return;
+  uint32_t t = 0, ok = 0;
+  nvs_get_u32(h, "try", &t);
+  bool haveOk = nvs_get_u32(h, "ok", &ok) == ESP_OK;
+  if (t != 0 && (!haveOk || ok != t)) { nvs_set_u32(h, "ok", t); nvs_commit(h); }   // 同じ値なら書かない（NVS の書き込みを増やさない）
+  nvs_close(h);
+}
+void startConfirmTimer() {
+  esp_timer_create_args_t a = {};
+  a.callback = okCb;
+  a.dispatch_method = ESP_TIMER_TASK;
+  a.name = "osok";
+  if (esp_timer_create(&a, &g_okTimer) == ESP_OK) esp_timer_start_once(g_okTimer, kConfirmAfterUs);
+}
+void stopConfirmTimer() {
+  if (!g_okTimer) return;
+  esp_timer_stop(g_okTimer);
+  esp_timer_delete(g_okTimer);
+  g_okTimer = nullptr;
+}
 }  // namespace
 
-// 要求は NVS（cdlaunch の osreq = "<where>|<id>"）に置く。RTC_NOINIT のメモリは esp_restart の後に残らなかった（2026-12-12 StopWatch 実機）
-void request(const char *id, uint8_t where) {
+// 要求は NVS（cdlaunch の osreq。形は src/osplan.h）に置く。RTC_NOINIT のメモリは esp_restart の後に残らなかった（2026-12-12 StopWatch 実機）
+[[noreturn]] static void putReq(const String &v) {
   Preferences p;
   if (p.begin("cdlaunch", false)) {
-    p.putString("osreq", String((int)where) + "|" + id);
+    p.putString("osreq", v);
     p.putULong64("osrt", esp_rtc_get_time_us());   // 再起動の直前の RTC の時刻（起動にかかった時間を測る。main.cpp の osRunEarly）
     p.end();
   }
   fastRestart();
 }
+void request(const char *id, uint8_t where) { putReq(String((int)where) + "|" + id); }
+void requestNet(const osplan::NetReq &n) { putReq(osplan::encodeNet(n).c_str()); }
 
 // 速い再起動: 1ms の deep sleep から起きる。ブートローダーは deep sleep から起きるときだけ像の検査（4MB の sha256）を飛ばすので
 // （sdkconfig の BOOTLOADER_SKIP_VALIDATE_IN_DEEP_SLEEP=1）、esp_restart より約 1.4 秒速い（2026-12-12 CoreS3 実測 boot=1536ms）
@@ -57,23 +91,23 @@ bool take(Req &out) {
   String v = p.isKey("osreq") ? p.getString("osreq", "") : String("");
   if (v.length()) p.remove("osreq");   // 1 回きり（実行中に落ちても、次の起動は一覧）
   p.end();
-  int bar = v.indexOf('|');
-  if (bar <= 0 || bar + 1 >= (int)v.length()) return false;
   out = Req();
-  out.where = (uint8_t)v.substring(0, bar).toInt();
-  strncpy(out.id, v.substring(bar + 1).c_str(), sizeof(out.id) - 1);
+  std::string id;
+  if (!osplan::decode(v.c_str(), out.where, id, &out.net)) return false;   // 壊れた要求・sha256 の無い Net は実行しない
+  strncpy(out.id, id.c_str(), sizeof(out.id) - 1);
   return true;
 }
 
 bool appRunning() { return g_running; }
 
-Result run(const uint8_t *buf, size_t len, const char *id, const char *board, uint32_t stackBytes) {
+Result run(uint8_t *buf, size_t len, const char *id, const char *board, uint32_t stackBytes) {
   Result r;
   esp_elf_t elf;
   esp_elf_init(&elf);
   uint32_t t0 = millis();
   int rc = esp_elf_relocate(&elf, buf, len);
   r.relocMs = millis() - t0;
+  heap_caps_free(buf);   // 再配置の後は ELF の元の像を参照しない（elfrun.h）。app_main の前に PSRAM を返す
   if (rc != 0) {
     esp_elf_deinit(&elf);
     r.err = String("読み込みの失敗（") + rc + "）";
@@ -84,14 +118,16 @@ Result run(const uint8_t *buf, size_t len, const char *id, const char *board, ui
   strncpy(a1, board, sizeof(a1) - 1); a1[sizeof(a1) - 1] = 0;
   char *argv[] = {a0, a1, nullptr};
   // 落ちたときに ELF の中の番地を引けるように、入口の番地を出す（tools/elfaddr.py が使う）
-  Serial.printf("[os] elf entry=%p\n", (void *)elf.entry);
+  Serial.printf("[os] elf entry=%p psram_free=%u\n", (void *)elf.entry, (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));   // ELF の像を返した後の PSRAM の空き
   Serial.flush();
   g_running = true;
+  startConfirmTimer();   // app_main に入ってから 20 秒で ok を書く
   uint32_t t1 = millis();
   if (stackBytes == 0) {   // 呼んだタスク（Arduino の loop のタスク）でそのまま動かす。別のスタックを内蔵 RAM に取らない
     r.rc = esp_elf_request(&elf, 0, 2, argv);
     r.runMs = millis() - t1;
     g_running = false;
+    stopConfirmTimer();
     esp_elf_deinit(&elf);
     return r;
   }
@@ -105,6 +141,7 @@ Result run(const uint8_t *buf, size_t len, const char *id, const char *board, ui
   if (ok != pdPASS) ok = xTaskCreatePinnedToCore(appTask, "m5app", stackBytes, &j, 1, nullptr, 1);   // 他の塊に入らなければ、そのまま
   if (ok != pdPASS) {
     g_running = false;
+    stopConfirmTimer();
     esp_elf_deinit(&elf);
     r.err = "タスクを作れません";
     return r;
@@ -112,6 +149,7 @@ Result run(const uint8_t *buf, size_t len, const char *id, const char *board, ui
   ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
   r.runMs = millis() - t1;
   g_running = false;
+  stopConfirmTimer();
   r.rc = j.rc;
   esp_elf_deinit(&elf);
   return r;
