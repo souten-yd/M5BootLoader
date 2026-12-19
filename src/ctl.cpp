@@ -121,12 +121,12 @@ int fetchApps(const Cfg &c, std::vector<App> &out, String &error, CatalogInfo *i
     // ELF の sha256 は必須（16 進 64 桁）・大きさも 0 を通さない。欠けた物は入れない（2026-12-19）
     if (a.elfUrl.length() && (!osplan::validSha256(a.elfSha256.c_str()) || a.elfSize == 0)) a.elfBad = true;
 #endif
-    a.icon = sdcat::decodeIcon(o["icon"] | "");   // 任意。形が違えば空（色と頭文字のアイコンになる）
+    { std::vector<uint16_t> ic = sdcat::decodeIcon(o["icon"] | ""); a.icon.assign(ic.begin(), ic.end()); }   // 任意。形が違えば空（色と頭文字のアイコンになる）
     a.color = o["color"] | "";
     if (a.id.isEmpty() || a.version.isEmpty() || a.sha256.length() != 64 || a.size == 0) continue;   // 欠けた項目は入れない
     if (a.name.isEmpty()) a.name = a.id;
     out.push_back(a);
-    if (out.size() >= 8) break;
+    if (out.size() >= kMaxCatalog) break;
   }
   return (int)out.size();
 }

@@ -2,6 +2,7 @@
 #pragma once
 #include <Arduino.h>
 #include <ArduinoJson.h>
+#include <esp_heap_caps.h>
 #include <string>
 #include <vector>
 #include "store.h"
@@ -12,10 +13,30 @@
 
 namespace ctl {
 
+// アイコン（32×32 の RGB565 = 2KB）の置き場。目録の件数が増えても内蔵 RAM を使わない（malloc は 4KB 未満を内蔵 RAM に取る。件数 × 2KB を PSRAM へ）。取れなければ通常の malloc
+template <class T>
+struct PsAlloc {
+  using value_type = T;
+  PsAlloc() = default;
+  template <class U> PsAlloc(const PsAlloc<U> &) {}
+  T *allocate(size_t n) {
+    void *p = heap_caps_malloc(n * sizeof(T), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!p) p = malloc(n * sizeof(T));
+    if (!p) abort();
+    return (T *)p;
+  }
+  void deallocate(T *p, size_t) { free(p); }   // heap_caps_malloc の領域も free で返せる
+  template <class U> bool operator==(const PsAlloc<U> &) const { return true; }
+  template <class U> bool operator!=(const PsAlloc<U> &) const { return false; }
+};
+
+// 目録の 1 件の最大数（ControlDeck の GET /device/apps は件数の指定が無く全件を返す。機器側で打ち切る）
+constexpr size_t kMaxCatalog = 32;
+
 struct App {
   String id, name, version, sha256, url, minLauncher;
   size_t size = 0;
-  std::vector<uint16_t> icon;   // 目録の "icon"（任意）。32×32 の RGB565（リトルエンディアン）を base64 にしたもの。SD の app.json と同じ形
+  std::vector<uint16_t, PsAlloc<uint16_t>> icon;   // 目録の "icon"（任意）。32×32 の RGB565（リトルエンディアン）を base64 にしたもの。SD の app.json と同じ形
   std::string color;            // 目録の "color"（任意）。"#RRGGBB"
   // M5OS の ELF（任意。docs/os.md）: "elf":{"url","sha256","size"}。url は絶対（GitHub の Release など）か /api/v1 からの相対
   String elfUrl, elfSha256;
