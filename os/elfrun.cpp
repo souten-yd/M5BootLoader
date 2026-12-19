@@ -67,13 +67,14 @@ bool take(Req &out) {
 
 bool appRunning() { return g_running; }
 
-Result run(const uint8_t *buf, size_t len, const char *id, const char *board, uint32_t stackBytes) {
+Result run(uint8_t *buf, size_t len, const char *id, const char *board, uint32_t stackBytes) {
   Result r;
   esp_elf_t elf;
   esp_elf_init(&elf);
   uint32_t t0 = millis();
   int rc = esp_elf_relocate(&elf, buf, len);
   r.relocMs = millis() - t0;
+  heap_caps_free(buf);   // 再配置の後は ELF の元の像を参照しない（elfrun.h）。app_main の前に PSRAM を返す
   if (rc != 0) {
     esp_elf_deinit(&elf);
     r.err = String("読み込みの失敗（") + rc + "）";
@@ -84,7 +85,7 @@ Result run(const uint8_t *buf, size_t len, const char *id, const char *board, ui
   strncpy(a1, board, sizeof(a1) - 1); a1[sizeof(a1) - 1] = 0;
   char *argv[] = {a0, a1, nullptr};
   // 落ちたときに ELF の中の番地を引けるように、入口の番地を出す（tools/elfaddr.py が使う）
-  Serial.printf("[os] elf entry=%p\n", (void *)elf.entry);
+  Serial.printf("[os] elf entry=%p psram_free=%u\n", (void *)elf.entry, (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));   // ELF の像を返した後の PSRAM の空き
   Serial.flush();
   g_running = true;
   uint32_t t1 = millis();

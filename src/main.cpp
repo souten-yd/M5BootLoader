@@ -3528,7 +3528,7 @@ void osRunEarly(const elfrun::Req &rq) {
                         "ms run_at=" + millis() + "ms load=" + loadMs + "ms internal=" + heap_caps_get_free_size(MALLOC_CAP_INTERNAL) + " largest=" +
                         heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));   // 次の OS が ver で出す（アプリが再起動で終わっても残る）
   elfrun::Result r = elfrun::run(buf, len, rq.id, LAUNCHER_BOARD, a->stack > 16 * 1024 ? a->stack : 0);   // loop のタスク（16KB・SET_LOOP_TASK_STACK_SIZE）で動かす。ChaosHead の実測で 4.7KB
-  heap_caps_free(buf);
+  // buf は elfrun::run が再配置の後に返した（os/elfrun.h）
   ledger::put("osl", String("ret ") + rq.id + " rc=" + r.rc + " err=" + r.err + " reloc=" + r.relocMs + "ms run=" + r.runMs + "ms");
   if (!r.err.isEmpty()) { osRunErr = r.err; return; }   // 再配置に失敗した（アプリは動いていない）: そのまま一覧へ
   Serial.printf("[os] app returned rc=%d after %ums\n", r.rc, (unsigned)r.runMs);
