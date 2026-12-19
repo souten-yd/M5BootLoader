@@ -1,6 +1,7 @@
 #include "ctl.h"
 #include "sdcat.h"
 #include "boardq.h"
+#include "osplan.h"
 #include "../shim/launcher_wifi.h"
 #include <HTTPClient.h>
 #include <WiFi.h>
@@ -115,6 +116,11 @@ int fetchApps(const Cfg &c, std::vector<App> &out, String &error, CatalogInfo *i
     a.elfSha256.toLowerCase();
     a.elfSize = o["elf"]["size"] | 0;
     a.size = o["size"] | 0;
+#if defined(M5OS)
+    a.netKeep = o["net_keep"].is<bool>() ? (o["net_keep"].as<bool>() ? 1 : 0) : -1;
+    // ELF の sha256 は必須（16 進 64 桁）・大きさも 0 を通さない。欠けた物は入れない（2026-12-19）
+    if (a.elfUrl.length() && (!osplan::validSha256(a.elfSha256.c_str()) || a.elfSize == 0)) a.elfBad = true;
+#endif
     a.icon = sdcat::decodeIcon(o["icon"] | "");   // 任意。形が違えば空（色と頭文字のアイコンになる）
     a.color = o["color"] | "";
     if (a.id.isEmpty() || a.version.isEmpty() || a.sha256.length() != 64 || a.size == 0) continue;   // 欠けた項目は入れない

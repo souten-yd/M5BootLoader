@@ -10,7 +10,9 @@
 #include <FS.h>
 #include <mbedtls/sha256.h>
 #include <vector>
+#include "../src/osplan.h"
 #include "../src/sdcat.h"
+#include "../src/strings.h"
 #include "../src/sdlock.h"
 #if defined(BOARD_CORES3)
 #include "../src/sdstore.h"
@@ -140,6 +142,8 @@ inline String hex(const uint8_t d[32]) {
 inline String load(const App &a, uint8_t *&buf, size_t &len) {
   buf = nullptr;
   len = 0;
+  // sha256 の無い app.json は実行しない（途中で切れた・書き換わった像を照合できない）。2026-12-19
+  if (!osplan::validSha256(a.sha256.c_str())) return tx::kErrNoSha;
   if (!usable(a.where)) return a.where == Where::Sd ? "SD カードを読めません" : "本体の置き場を開けません";
   fs::FS &fs = *fsOf(a.where);
   sdlock::Guard guard;
@@ -176,7 +180,7 @@ inline String load(const App &a, uint8_t *&buf, size_t &len) {
   mbedtls_sha256_finish(&sha, d);
   mbedtls_sha256_free(&sha);
   f.close();
-  if (err.isEmpty() && a.sha256.length() && hex(d) != a.sha256.c_str()) err = "sha256 が app.json と一致しません";
+  if (err.isEmpty() && hex(d) != a.sha256.c_str()) err = "sha256 が app.json と一致しません";
   if (!err.isEmpty()) { heap_caps_free(buf); buf = nullptr; return err; }
   len = n;
   return "";
@@ -194,6 +198,7 @@ struct Writer {
   String begin(Where w, const std::string &appId, size_t size) {
     where = w; id = appId; got = 0; want = size;
     if (!sdcat::validId(id)) return "id が不正です";
+    if (size == 0 || size > kMaxElf) return tx::kErrBadSize;   // 大きさ 0 は通さない（目録の elf.size は必須）
     if (!usable(w)) return "置き場を開けません";
     fs::FS &fs = *fsOf(w);
     sdlock::Guard guard;
@@ -215,7 +220,7 @@ struct Writer {
     got += n;
     return true;
   }
-  // jsonText: 置く app.json の中身（name・version・sha256…）。expectSha が空でなければ照合する
+  // jsonText: 置く app.json の中身（name・version・sha256…）。expectSha（64 桁の 16 進）で必ず照合する
   String finish(const String &expectSha, const String &jsonText) {
     if (!open) return "開いていません";
     uint8_t d[32];
@@ -226,8 +231,9 @@ struct Writer {
     sdlock::Guard guard;
     f.close();
     std::string part = elfPath(id) + ".part";
-    if (want && got != want) { fs.remove(part.c_str()); return "大きさが違います"; }
-    if (expectSha.length() && hex(d) != expectSha) { fs.remove(part.c_str()); return "sha256 が一致しません"; }
+    if (got != want) { fs.remove(part.c_str()); return "大きさが違います"; }
+    if (!osplan::validSha256(expectSha.c_str())) { fs.remove(part.c_str()); return tx::kErrElfInfo; }   // 空の sha256 は照合なしで通さない
+    if (hex(d) != osplan::lowerSha(expectSha.c_str()).c_str()) { fs.remove(part.c_str()); return "sha256 が一致しません"; }
     File j = fs.open((jsonPath(id) + ".part").c_str(), FILE_WRITE);
     if (!j || j.print(jsonText) != jsonText.length()) { if (j) j.close(); fs.remove(part.c_str()); return "app.json を書けません"; }
     j.close();

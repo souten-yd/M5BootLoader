@@ -20,6 +20,8 @@ struct App {
   // M5OS の ELF（任意。docs/os.md）: "elf":{"url","sha256","size"}。url は絶対（GitHub の Release など）か /api/v1 からの相対
   String elfUrl, elfSha256;
   size_t elfSize = 0;
+  bool elfBad = false;   // elf の項目があるのに sha256（16 進 64 桁）か大きさが無い・不正。入れない・起動しない
+  int netKeep = -1;      // 目録の "net_keep"（任意）: 1=起動後も Wi-Fi をつないだまま渡す・0=切って渡す・-1=印なし（設定の既定に従う）
 };
 
 bool wifiConnect(const Cfg &c, uint32_t timeoutMs);   // つないで待つ（STA）
