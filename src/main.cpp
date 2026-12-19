@@ -885,12 +885,13 @@ void showProgress(const String &title, const String &line, float frac = -1, cons
   }
   cpuSlow();   // この後は長い処理（Wi-Fi・書き込み）。80MHz で進める
 }
+bool progressCancelHint = false;   // true の間は進み具合の画面に「ボタンかタッチで中止」を出す（M5OS の ELF の取得）
 void progressCb(float f) {
   static int lastPct = -1;
   int pct = (int)(f * 100);
   if (pct == lastPct || (pct % 2)) return;   // 2% ごとに描く
   lastPct = pct;
-  showProgress(tx::kPgInstall, tx::kPgKeepPower, f);
+  showProgress(tx::kPgInstall, tx::kPgKeepPower, f, progressCancelHint ? String(tx::kPgDlCancel) : String(""));
 }
 
 // ------------------------------------------------------------ 画面の中身
@@ -1681,13 +1682,26 @@ void runInstall(const InstallReq &q) {
   if (q.app.elfBad || q.app.elfSize == 0 || !osplan::validSha256(q.app.elfSha256.c_str())) { setResult(false, tx::kResInstallFailed, tx::kErrElfInfo); pendingBoot = -1; go(Screen::Result); return; }
   if (appstore::freeBytes(w) < q.app.elfSize + 65536) { setResult(false, tx::kResNoSpace, "置き場の空きが足りません"); pendingBoot = -1; go(Screen::Result); return; }
   if (!connectWifi()) return;
-  showProgress(tx::kPgInstall, tx::kPgKeepPower, 0);
+  progressCancelHint = true;
+  showProgress(tx::kPgInstall, tx::kPgKeepPower, 0, tx::kPgDlCancel);
+  waitCancelled();   // 直前の押しを捨てる
   appstore::Writer wr;
-  String err = wr.begin(w, id.c_str(), q.app.elfSize);
-  if (err.isEmpty()) {
-    OsDl d{&wr, 0, q.app.elfSize, -1, false};
-    ctl::GetResult g = ctl::urlGet(cfg, ctl::elfUrl(cfg, q.app), osDlSink, &d, 20000);
-    if (!g.complete) err = d.fail ? String("書き込みに失敗しました") : (g.err.length() ? g.err : String("受信に失敗しました"));
+  String err;
+  // 全体の締め切り（30 秒 + 1MB あたり 20 秒）と、ボタン・タッチでやめる操作。途中で切れたら（やめた・書き込みの失敗以外）1 回だけ最初からやり直す
+  for (int attempt = 0; attempt < 2; attempt++) {
+    err = wr.begin(w, id.c_str(), q.app.elfSize);
+    bool retry = false;
+    if (err.isEmpty()) {
+      OsDl d{&wr, 0, q.app.elfSize, -1, false};
+      ctl::GetResult g = ctl::urlGet(cfg, ctl::elfUrl(cfg, q.app), osDlSink, &d, 8000, osplan::deadlineMs(q.app.elfSize), waitCancelled);
+      if (!g.complete) {
+        err = d.fail ? String("書き込みに失敗しました") : (g.err.length() ? g.err : String("受信に失敗しました"));
+        retry = !d.fail && !g.cancelled;
+      }
+    }
+    if (err.isEmpty() || !retry || attempt == 1) break;
+    Serial.printf("[os] install: %s。1 回だけやり直す\n", err.c_str());
+    wr.abort();
   }
   if (err.isEmpty()) {
     JsonDocument j;
@@ -1701,6 +1715,7 @@ void runInstall(const InstallReq &q) {
   } else {
     wr.abort();
   }
+  progressCancelHint = false;
   sendDiag();
   ctl::wifiOff();
   if (!err.isEmpty()) {

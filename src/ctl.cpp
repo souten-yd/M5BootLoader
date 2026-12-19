@@ -2,6 +2,7 @@
 #include "sdcat.h"
 #include "boardq.h"
 #include "osplan.h"
+#include "strings.h"
 #include "../shim/launcher_wifi.h"
 #include <HTTPClient.h>
 #include <WiFi.h>
@@ -233,13 +234,22 @@ class SinkStream : public Stream {
   size_t write(uint8_t b) override { return write(&b, 1); }
   size_t write(const uint8_t *d, size_t n) override {
     if (stopped) return 0;
+    // 全体の締め切りとやめる操作（urlGet のみ）。操作の確認は 100ms に 1 回（タッチの読みを毎チャンクでしない）
+    if (deadline && (int32_t)(millis() - deadline) > 0) { stopped = true; timedOut = true; return 0; }
+    if (cancel && millis() - lastPoll >= 100) {
+      lastPoll = millis();
+      if (cancel()) { stopped = true; cancelled = true; return 0; }
+    }
     if (!sink_(d, n, user_)) { stopped = true; return 0; }
     return n;
   }
   int available() override { return 0; }
   int read() override { return -1; }
   int peek() override { return -1; }
-  bool stopped = false;
+  bool stopped = false, timedOut = false, cancelled = false;
+  uint32_t deadline = 0;           // millis() の締め切り（0 = 無し）
+  bool (*cancel)() = nullptr;      // true でやめる
+  uint32_t lastPoll = 0;
  private:
   Sink sink_;
   void *user_;
@@ -277,8 +287,9 @@ GetResult dataGet(const Cfg &c, const String &apiPath, const String &ifNoneMatch
   return r;
 }
 
-GetResult urlGet(const Cfg &c, const String &url, Sink sink, void *user, uint32_t timeoutMs) {
+GetResult urlGet(const Cfg &c, const String &url, Sink sink, void *user, uint32_t timeoutMs, uint32_t totalMs, bool (*cancel)()) {
   GetResult r;
+  const uint32_t t0 = millis();   // 締め切りは接続から数える
   HTTPClient http;
   if (!beginHttp(http, url)) { r.err = "アドレスが正しくありません"; return r; }
   http.setTimeout(timeoutMs);
@@ -294,14 +305,19 @@ GetResult urlGet(const Cfg &c, const String &url, Sink sink, void *user, uint32_
     return r;
   }
   SinkStream ss(sink, user);
+  if (totalMs) { ss.deadline = t0 + totalMs; if (!ss.deadline) ss.deadline = 1; }
+  ss.cancel = cancel;
   int n = http.writeToStream(&ss);
   r.stopped = ss.stopped;
+  r.timedOut = ss.timedOut;
+  r.cancelled = ss.cancelled;
   r.complete = n >= 0 && !ss.stopped;
-  if (n < 0 && !ss.stopped) r.err = String("受信が途中で切れました（") + n + "）";
+  if (ss.timedOut) r.err = tx::kErrDlTimeout;
+  else if (ss.cancelled) r.err = tx::kErrCancelled;
+  else if (n < 0 && !ss.stopped) r.err = String("受信が途中で切れました（") + n + "）";
   http.end();
   return r;
 }
-
 #if defined(M5OS)
 int saveList(const Cfg &c, std::vector<SaveInfo> &out, String &error) {
   out.clear();

@@ -80,11 +80,15 @@ struct GetResult {
   int retryAfter = 0;       // 429 の Retry-After（秒）
   bool stopped = false;     // sink が止めた
   bool complete = false;    // 最後まで受け取った（200 のとき）
+  bool timedOut = false;    // 全体の締め切り（urlGet の totalMs）に達した
+  bool cancelled = false;   // やめる操作（urlGet の cancel）で止めた
   String err;
 };
 GetResult dataGet(const Cfg &c, const String &apiPath, const String &ifNoneMatch, Sink sink, void *user, uint32_t timeoutMs = 15000);
 // 絶対の住所から取る（転送に従う）。鍵は住所が ControlDeck のときだけ付ける（GitHub などへは送らない）
-GetResult urlGet(const Cfg &c, const String &url, Sink sink, void *user, uint32_t timeoutMs = 15000);
+// totalMs: 全体の締め切り（0 = 無し。ELF の取得は osplan::deadlineMs(size)）。cancel: 100ms ごとに呼び、true でやめる（画面のある経路のボタン・タッチ）。
+// 無通信の待ちは timeoutMs（1 回の読み）で切れる。締め切りとやめる操作は届いたチャンクの間で効く
+GetResult urlGet(const Cfg &c, const String &url, Sink sink, void *user, uint32_t timeoutMs = 15000, uint32_t totalMs = 0, bool (*cancel)() = nullptr);
 #if defined(M5OS)
 // セーブの同期（docs/savesync.md 3 章）。口は /companion/device/saves。束は本文（application/octet-stream・64KB まで）
 struct SaveInfo {
