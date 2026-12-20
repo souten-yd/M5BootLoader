@@ -19,3 +19,15 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/../.pio/libdeps/stopwatch/M5GFX/src/lgfx/v
 else()
   message(STATUS "M5GFX が無いので uishot_check は省きます（pio run -e stopwatch の後にもう一度 cmake）")
 endif()
+
+# Fleet protocol: compile the actual firmware serial/NVS adapter against
+# scoped host fakes for both roles, never opening or flashing hardware.
+foreach(side stopwatch cores3)
+  add_executable(test_fleet_usb_${side} test_fleet_usb.cpp ../os/fleet_store.cpp)
+  target_include_directories(test_fleet_usb_${side} PRIVATE fleet_stubs)
+  target_compile_definitions(test_fleet_usb_${side} PRIVATE M5OS_FLEET_USB_ENABLE)
+  if(side STREQUAL "cores3")
+    target_compile_definitions(test_fleet_usb_${side} PRIVATE BOARD_CORES3)
+  endif()
+  add_test(NAME test_fleet_usb_${side} COMMAND test_fleet_usb_${side})
+endforeach()

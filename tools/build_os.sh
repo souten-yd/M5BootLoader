@@ -22,6 +22,7 @@ gen_s="$root/os/gen/exports_${board}.S"
 keep="$root/os/gen/keep_${board}.rsp"
 b="$root/.pio/build/$env"
 cd "$root"
+mkdir -p os/gen
 rm -f "$gen_s" "$keep"
 "$pio" run -e "$env"
 libgcc="$tc/lib/gcc/xtensa-esp-elf/14.4.0/esp32s3/no-rtti/libgcc.a"
